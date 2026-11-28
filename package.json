@@ -117,6 +117,9 @@
     },
     "get-uri": {
       "basic-ftp": "6.2.4"
+    },
+    "bull": {
+      "uuid": "11.1.1"
     }
   },
   "optionalDependencies": {
