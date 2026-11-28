@@ -112,6 +112,17 @@
       "tmp": "0.2.7"
     },
     "lodash": "4.18.1",
+    "@vercel/nft": "1.11.12",
+    "rimraf": "6.1.4",
+    "dpdm": {
+      "glob": "^14.0.6"
+    },
+    "nyc": {
+      "glob": "^14.0.6"
+    },
+    "test-exclude": {
+      "glob": "^14.0.6"
+    },
     "estimo": {
       "nanoid": "5.1.16"
     },
