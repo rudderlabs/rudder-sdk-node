@@ -157,3 +157,39 @@ test('persistent processor redacts terminal errors before both callback boundari
   t.is(errors[0].response.status, 400);
   safeDump(t, errors[0]);
 });
+
+test('retry hooks keep axiosRetryConfig as their this receiver', async (t) => {
+  const receivers = {};
+  const url = await receiver(t, (req, res) => {
+    req.resume();
+    res.writeHead(503).end();
+  });
+  const retryConfig = {
+    retries: 1,
+    validateResponse() {
+      receivers.validateResponse = this;
+      return false;
+    },
+    retryDelay() {
+      receivers.retryDelay = this;
+      return 0;
+    },
+    onRetry() {
+      receivers.onRetry = this;
+    },
+    onMaxRetryTimesExceeded() {
+      receivers.onMaxRetryTimesExceeded = this;
+    },
+  };
+  const analytics = client(t, url, {
+    retryCount: 1,
+    axiosRetryConfig: retryConfig,
+    errorHandler: () => {},
+  });
+  analytics.track({ event: 'retry receiver check', userId: 'user' });
+  await analytics.flush();
+  t.is(receivers.validateResponse, retryConfig);
+  t.is(receivers.retryDelay, retryConfig);
+  t.is(receivers.onRetry, retryConfig);
+  t.is(receivers.onMaxRetryTimesExceeded, retryConfig);
+});
