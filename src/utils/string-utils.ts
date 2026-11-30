@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+export { md5Hex } from './md5.js';
 
 const TRAILING_SLASHES_REGEX = /\/+$/;
 
@@ -28,8 +28,4 @@ export function joinList(
   }
 
   return `${items.slice(0, -1).join(separator)}${connector} ${items[items.length - 1]}`;
-}
-
-export function md5Hex(input: string): string {
-  return createHash('md5').update(input).digest('hex');
 }
