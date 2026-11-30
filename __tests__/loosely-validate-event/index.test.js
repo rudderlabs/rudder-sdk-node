@@ -1,7 +1,7 @@
 /* eslint-disable unicorn/filename-case -- `__tests__` is the test directory */
 const { default: test } = require('ava');
 const { AssertionError } = require('assert');
-const validate = require('../../src/loosely-validate-event');
+const { looselyValidateEvent: validate } = require('../../dist/cjs/loosely-validate-event');
 
 test('requires "anonymousId" to be a string or number', (t) => {
   const event = {

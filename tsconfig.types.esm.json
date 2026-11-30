@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": false
+  },
+  "files": ["dist/esm/index.d.ts", "__tests__/types.esm.test.mts"]
+}

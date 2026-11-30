@@ -3,7 +3,7 @@ const { default: test } = require('ava');
 const { spy, stub, useFakeTimers } = require('sinon');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { spawnSync } = require('node:child_process');
-const Analytics = require('../src');
+const Analytics = require('../dist/cjs/index');
 const { version } = require('../package.json');
 
 const library = { name: 'analytics-node', version };
@@ -367,7 +367,7 @@ test('async rejection is contained under strict unhandled rejection handling', (
       '-e',
       `
     const assert = require('node:assert/strict');
-    const Analytics = require(${JSON.stringify(require.resolve('../src'))});
+    const Analytics = require(${JSON.stringify(require.resolve('../dist/cjs/index'))});
     const client = new Analytics('key', { beforeEnqueue: async () => { throw Error('async'); } });
     client.flushed = true;
     client.logger.error = () => {};
