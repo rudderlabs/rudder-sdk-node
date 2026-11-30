@@ -3,9 +3,9 @@ name: 'Unit Tests, Coverage & Sonar'
 on:
   workflow_dispatch:
   push:
-    branches: ['master']
+    branches: ['master', 'v4']
   pull_request:
-    branches: ['master']
+    branches: ['master', 'v4']
     types: ['opened', 'reopened', 'synchronize']
 
 permissions:
