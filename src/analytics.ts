@@ -9,13 +9,8 @@ import type {
 } from 'axios';
 import axiosRetry, { exponentialDelay, isNetworkError } from 'axios-retry';
 import type { IAxiosRetryConfig } from 'axios-retry';
-import componentType from 'component-type';
 import { randomUUID as uuid } from 'crypto';
-import cloneDeep from 'lodash.clonedeep';
-import isString from 'lodash.isstring';
-import md5 from 'md5';
 import ms from 'ms';
-import removeSlash from 'remove-trailing-slash';
 import { isDeepStrictEqual } from 'util';
 import zlib from 'zlib';
 import { loadBull } from './load-bull.js';
@@ -24,6 +19,9 @@ import looselyValidate, {
   isOversizedBeforeFlush,
   SENT_AT_FIELD_BYTES,
 } from './loosely-validate-event/index.js';
+import { cloneDeep } from './utils/clone-deep.js';
+import { isString, md5Hex, removeTrailingSlash as removeSlash } from './utils/string-utils.js';
+import { valueType } from './utils/value-type.js';
 import type * as Types from './types.js';
 import type {
   AliasParams,
@@ -972,10 +970,7 @@ export class Analytics {
         event.then(noop, noop); // A rejected async hook must not crash the process
         throw new Error('beforeEnqueue must be synchronous; it returned a Promise.');
       }
-      assert(
-        componentType(event) === 'object',
-        'beforeEnqueue must return an event object or null.',
-      );
+      assert(valueType(event) === 'object', 'beforeEnqueue must return an event object or null.');
       // Same validation as the call itself; computing the size also rejects cycles
       this._validate(event, event.type, true); // The hook may change the type
       const { channel } = message;
@@ -1284,7 +1279,7 @@ export class Analytics {
       const jobId = uuid();
       const eventData: PersistenceJobData = {
         jobId,
-        description: `node-${md5(JSON.stringify(request))}-${jobId}`,
+        description: `node-${md5Hex(JSON.stringify(request))}-${jobId}`,
         request,
         attempts: 0,
       };

@@ -1,6 +1,6 @@
 import assert from 'assert';
-import type from 'component-type';
-import join from 'join-component';
+import { joinList } from '../utils/string-utils.js';
+import { valueType } from '../utils/value-type.js';
 
 // RudderStack messages can be a maximum of 32kb.
 const MAX_SIZE = 32 * 1024;
@@ -81,7 +81,7 @@ const genericValidationRules: Record<string, string | readonly string[]> = {
  * Validate an event object.
  */
 function validateGenericEvent(event: unknown, skipSize: boolean): asserts event is RawEventRecord {
-  assert(type(event) === 'object', 'You must pass a message object.');
+  assert(valueType(event) === 'object', 'You must pass a message object.');
   const record = event as RawEventRecord;
   if (!skipSize) {
     // Flush writes sentAt on every event. An ISO timestamp uses the same bytes as this sample.
@@ -96,7 +96,7 @@ function validateGenericEvent(event: unknown, skipSize: boolean): asserts event 
       const ruleDef = genericValidationRules[key];
       const rule = Array.isArray(ruleDef) ? ruleDef : [ruleDef];
       const a = rule[0] === 'object' ? 'an' : 'a';
-      assert(rule.includes(type(val)), `"${key}" must be ${a} ${join(rule, 'or')}.`);
+      assert(rule.includes(valueType(val)), `"${key}" must be ${a} ${joinList(rule, 'or')}.`);
     }
   });
 }
