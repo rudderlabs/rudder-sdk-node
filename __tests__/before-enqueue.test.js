@@ -407,3 +407,22 @@ test('without a hook, validation and delivery are unchanged', async (t) => {
   await hooked.client.flush();
   t.deepEqual(plain.post.firstCall.args, hooked.post.firstCall.args);
 });
+
+test('beforeEnqueue receives the client instance as this', async (t) => {
+  let seenThis;
+  const { client, post } = createClient(t, {
+    beforeEnqueue(event) {
+      seenThis = this;
+      return {
+        ...event,
+        properties: { ...event.properties, writeKeyLength: this.writeKey.length },
+      };
+    },
+  });
+  client.track(input());
+  await client.flush();
+  t.is(seenThis, client);
+  t.true(post.calledOnce);
+  t.is(sent(post).properties.writeKeyLength, client.writeKey.length);
+  t.false(client.logger.error.called);
+});

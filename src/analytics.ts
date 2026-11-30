@@ -204,19 +204,20 @@ function safeRetryConfig(config: IAxiosRetryConfig = {}): IAxiosRetryConfig {
   if (typeof onRetry === 'function') {
     safe.onRetry = (count, error) => {
       const snapshot = retryErrorSnapshot(error);
-      return onRetry(count, snapshot, snapshot.config as AxiosRequestConfig);
+      return onRetry.call(config, count, snapshot, snapshot.config as AxiosRequestConfig);
     };
   }
   if (typeof retryDelay === 'function') {
-    safe.retryDelay = (count, error) => retryDelay(count, retryErrorSnapshot(error));
+    safe.retryDelay = (count, error) => retryDelay.call(config, count, retryErrorSnapshot(error));
   }
   if (typeof onMaxRetryTimesExceeded === 'function') {
     safe.onMaxRetryTimesExceeded = (error, count) =>
-      onMaxRetryTimesExceeded(retryErrorSnapshot(error), count);
+      onMaxRetryTimesExceeded.call(config, retryErrorSnapshot(error), count);
   }
   if (typeof validateResponse === 'function') {
     safe.validateResponse = (response) =>
-      validateResponse(
+      validateResponse.call(
+        config,
         retryErrorSnapshot({ config: response.config, response }).response as AxiosResponse,
       );
   }
@@ -841,7 +842,7 @@ export class Analytics {
     let event: BeforeEnqueueEvent | null;
     try {
       const hook = this.beforeEnqueue as BeforeEnqueueCallback;
-      event = hook(cloneDeep(message));
+      event = hook.call(this, cloneDeep(message));
       if (event === null) {
         this.logger.debug(`beforeEnqueue dropped ${type} event ${message.messageId}`);
         return null;
