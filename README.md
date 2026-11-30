@@ -86,6 +86,7 @@ v4.0.0 preserves the existing analytics API, wire payloads, and both `import Ana
 
 - **Minimum Node.js version**: raised from `>=16.13.0` to `>=22.0.0` (active Node.js LTS releases).
 - **Native ESM artifact**: `dist/esm/` now ships genuine ESM (`export default Analytics`) instead of CommonJS (`module.exports`).
+- **Separate ESM and CommonJS classes**: `import` and `require()` now load different builds. If one process loads the SDK both ways, it gets two `Analytics` classes. Each client works independently, but `instanceof Analytics` fails across the two builds. Load the SDK through one module system in each process.
 - **Conditional `exports` map**: package imports are encapsulated to `@rudderstack/rudder-sdk-node` and `@rudderstack/rudder-sdk-node/package.json`. Undocumented deep imports into internal files are no longer supported.
 - **Generated TypeScript declarations**: declarations are generated from strict TypeScript source instead of a handwritten `index.d.ts`. `FlushCallback` types `data` as `BatchPayload | Uint8Array`, and Axios options use strict `axios` / `axios-retry` types.
 - **`flush()` return type**: `flush()` now resolves to `FlushData | undefined` instead of `void`. The runtime behavior is unchanged, but typed callers that declare `Promise<void>` no longer compile. For example, `(): Promise<void> => client.flush()` fails. Use `async (): Promise<void> => { await client.flush(); }` or widen the declared type.
