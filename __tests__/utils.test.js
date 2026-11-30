@@ -1,5 +1,7 @@
 /* eslint-disable unicorn/filename-case -- `__tests__` is the test directory */
 const { default: test } = require('ava');
+const vm = require('node:vm');
+const Analytics = require('../dist/cjs/index');
 const { cloneDeep } = require('../dist/cjs/utils/clone-deep');
 const { valueType } = require('../dist/cjs/utils/value-type');
 const {
@@ -85,6 +87,71 @@ test('cloneDeep preserves circular references and null-prototype objects without
   t.true(Object.prototype.hasOwnProperty.call(clonedProtoPayload, '__proto__'));
 });
 
+test('cloneDeep handles cross-realm Dates, Date subclasses, custom Date toJSON, and boxed primitives', (t) => {
+  const crossRealmDate = vm.runInNewContext('new Date("2026-11-30T12:34:56.000Z")');
+  const clonedCrossRealmDate = cloneDeep(crossRealmDate);
+  t.not(clonedCrossRealmDate, crossRealmDate);
+  t.is(Object.prototype.toString.call(clonedCrossRealmDate), '[object Date]');
+  t.is(clonedCrossRealmDate.toISOString(), '2026-11-30T12:34:56.000Z');
+  t.is(JSON.stringify(clonedCrossRealmDate), '"2026-11-30T12:34:56.000Z"');
+
+  // Verify Analytics.track() accepts and enqueues a cross-realm Date cleanly
+  const client = new Analytics('test-key', { enable: false });
+  t.notThrows(() => {
+    client.track({ userId: 'u1', event: 'Cross Realm Date', timestamp: crossRealmDate });
+  });
+
+  class CustomDate extends Date {
+    toJSON() {
+      return `custom:${this.getTime()}`;
+    }
+  }
+  const subclassDate = new CustomDate('2026-11-30T00:00:00.000Z');
+  const clonedSubclass = cloneDeep(subclassDate);
+  t.true(clonedSubclass instanceof CustomDate);
+  t.is(JSON.stringify(clonedSubclass), JSON.stringify(subclassDate));
+
+  const ownToJsonDate = new Date('2026-11-30T00:00:00.000Z');
+  ownToJsonDate.toJSON = () => 'own-json';
+  const clonedOwnToJson = cloneDeep(ownToJsonDate);
+  t.is(JSON.stringify(clonedOwnToJson), '"own-json"');
+
+  const boxedNum = new Number(42);
+  boxedNum.tag = 'num';
+  const clonedNum = cloneDeep(boxedNum);
+  t.not(clonedNum, boxedNum);
+  t.is(clonedNum.valueOf(), 42);
+  t.is(JSON.stringify(clonedNum), '42');
+  t.is(clonedNum.tag, 'num');
+
+  const boxedBool = new Boolean(true);
+  const clonedBool = cloneDeep(boxedBool);
+  t.not(clonedBool, boxedBool);
+  t.is(clonedBool.valueOf(), true);
+  t.is(JSON.stringify(clonedBool), 'true');
+
+  const boxedStr = new String('rudder');
+  boxedStr.extra = 1;
+  const clonedStr = cloneDeep(boxedStr);
+  t.not(clonedStr, boxedStr);
+  t.is(clonedStr.valueOf(), 'rudder');
+  t.is(JSON.stringify(clonedStr), '"rudder"');
+  t.is(clonedStr.extra, 1);
+
+  const crossRealmRegExp = vm.runInNewContext('/abc/gi');
+  const clonedCrossRealmRegExp = cloneDeep(crossRealmRegExp);
+  t.is(clonedCrossRealmRegExp.source, 'abc');
+  t.is(clonedCrossRealmRegExp.flags, 'gi');
+
+  const crossRealmMap = vm.runInNewContext('new Map([["k", { n: 7 }]])');
+  const clonedCrossRealmMap = cloneDeep(crossRealmMap);
+  t.deepEqual(clonedCrossRealmMap.get('k'), { n: 7 });
+
+  const crossRealmSet = vm.runInNewContext('new Set([{ n: 8 }])');
+  const clonedCrossRealmSet = cloneDeep(crossRealmSet);
+  t.deepEqual(Array.from(clonedCrossRealmSet), [{ n: 8 }]);
+});
+
 test('valueType matches legacy component-type classifications', (t) => {
   t.is(valueType(undefined), 'undefined');
   t.is(valueType(null), 'null');
@@ -119,7 +186,7 @@ test('valueType matches legacy component-type classifications', (t) => {
   t.is(checkArgs(1, 2), 'arguments');
 });
 
-test('string utilities preserve exact legacy behavior', (t) => {
+test('string utilities and pure-JS MD5 preserve exact legacy behavior', (t) => {
   t.true(isString('hello'));
   t.true(isString(new String('hello')));
   t.false(isString(123));
@@ -136,7 +203,19 @@ test('string utilities preserve exact legacy behavior', (t) => {
   t.is(joinList(['a', 'b'], ', and'), 'a and b');
   t.is(joinList(['a', 'b', 'c'], ', and'), 'a, b, and c');
 
-  // RFC 1321 MD5 test vectors
+  // RFC 1321 MD5 test vectors (including multi-block and UTF-8 inputs)
   t.is(md5Hex(''), 'd41d8cd98f00b204e9800998ecf8427e');
+  t.is(md5Hex('a'), '0cc175b9c0f1b6a831c399e269772661');
   t.is(md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
+  t.is(md5Hex('message digest'), 'f96b697d7cb7938d525a2f31aaf161d0');
+  t.is(md5Hex('abcdefghijklmnopqrstuvwxyz'), 'c3fcd3d76192e4007dfb496cca67e13b');
+  t.is(
+    md5Hex('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'),
+    'd174ab98d277d9f5a5611c2c9f419d9f',
+  );
+  t.is(
+    md5Hex('12345678901234567890123456789012345678901234567890123456789012345678901234567890'),
+    '57edf4a22be3c955ac49da2e2107b67a',
+  );
+  t.is(md5Hex('rudderstack-🚀-utf8'), '958223779382e2653d5bda68df4b87ae');
 });
