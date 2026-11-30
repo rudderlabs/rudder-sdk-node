@@ -634,6 +634,42 @@ test('flush - persistent queue push failure requeues events without an unhandled
   }
 });
 
+test('createPersistenceQueue - reports a failed requeue of the active job without an unhandled rejection', async (t) => {
+  const { registerBullLoader } = require('../dist/cjs/load-bull.js');
+  const unhandled = recordUnhandledRejections();
+  const addError = new Error('redis down');
+  const client = createUnreachableClient();
+  const activeJob = {
+    data: client._getDataForPersistenceQueue({ eventData: [], attempts: 1 }),
+    remove: () => Promise.resolve(),
+  };
+  class FakeQueue {
+    isReady() {
+      return Promise.resolve();
+    }
+    getActive() {
+      return Promise.resolve([activeJob]);
+    }
+    add() {
+      return Promise.reject(addError);
+    }
+  }
+  registerBullLoader(() => FakeQueue);
+  try {
+    const callbackError = await new Promise((resolve) => {
+      client.createPersistenceQueue({ redisOpts: {} }, resolve);
+    });
+    await setTimeout(20);
+
+    t.is(callbackError, addError);
+    t.false(client.pQueueInitialized);
+    t.deepEqual(unhandled.rejections, []);
+  } finally {
+    unhandled.stop();
+    registerBullLoader(() => require('bull'));
+  }
+});
+
 test('flush - time out if configured', async (t) => {
   const client = await createClient({ timeout: 50, retryCount: 0 });
   const callback = spy();
