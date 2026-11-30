@@ -617,6 +617,10 @@ export class Analytics {
                           this.logger.debug('success adding process');
                           this.pQueueInitialized = true;
                           callback();
+                        })
+                        .catch((error: Error) => {
+                          this.logger.error('failed to add removed job back to queue');
+                          callback(error);
                         });
                     })
                     .catch((error: Error) => {
