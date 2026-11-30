@@ -47,6 +47,24 @@ async function main() {
     assertPackageFile(manifest[field], `package.json "${field}"`);
   }
 
+  assert.ok(
+    manifest.exports && typeof manifest.exports === 'object',
+    'package.json missing exports',
+  );
+  assert.deepStrictEqual(
+    Object.keys(manifest.exports).sort(),
+    ['.', './package.json'],
+    'exports must expose only "." and "./package.json"',
+  );
+
+  const rootExport = manifest.exports['.'];
+  assert.ok(rootExport && typeof rootExport === 'object', 'exports["."] must be an object');
+  assertPackageFile(rootExport.import?.types, 'exports["."].import.types');
+  const esmEntry = assertPackageFile(rootExport.import?.default, 'exports["."].import.default');
+  assertPackageFile(rootExport.require?.types, 'exports["."].require.types');
+  assertPackageFile(rootExport.require?.default, 'exports["."].require.default');
+  assertPackageFile(manifest.exports['./package.json'], 'exports["./package.json"]');
+
   const esmPkg = JSON.parse(fs.readFileSync(path.join(packageRoot, 'esm', 'package.json'), 'utf8'));
   const cjsPkg = JSON.parse(fs.readFileSync(path.join(packageRoot, 'cjs', 'package.json'), 'utf8'));
   assert.strictEqual(esmPkg.type, 'module', 'dist/esm/package.json must set type: "module"');
@@ -75,7 +93,6 @@ async function main() {
   const cjsClient = new cjsSdk('test-write-key', { enable: false });
   assert.strictEqual(cjsClient.writeKey, 'test-write-key');
 
-  const esmEntry = path.resolve(packageRoot, manifest.module);
   const esmMod = await import(pathToFileURL(esmEntry).href);
   assert.strictEqual(
     typeof esmMod.default,
