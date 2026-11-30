@@ -1,4 +1,5 @@
-import Analytics = require('../index');
+/* eslint-disable unicorn/filename-case -- `__tests__` is the test directory */
+import Analytics = require('../dist/cjs/index.js');
 
 declare const client: Analytics;
 

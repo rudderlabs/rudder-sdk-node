@@ -4,7 +4,7 @@ const http = require('node:http');
 const { inspect } = require('node:util');
 const { gunzipSync } = require('node:zlib');
 const axios = require('axios');
-const Analytics = require('../src/index');
+const Analytics = require('../dist/cjs/index');
 
 const writeKey = 'redaction-regression-write-key';
 const token = Buffer.from(`${writeKey}:`).toString('base64');

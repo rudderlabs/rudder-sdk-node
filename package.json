@@ -4,7 +4,7 @@
   "description": "Rudder Node SDK",
   "main": "./cjs/index.js",
   "module": "./esm/index.js",
-  "types": "./index.d.ts",
+  "types": "./cjs/index.d.ts",
   "license": "MIT",
   "repository": "rudderlabs/rudder-sdk-node",
   "author": {
@@ -24,16 +24,17 @@
   ],
   "scripts": {
     "size": "size-limit",
-    "copy:assets": "cp package.json dist/ && cp README.md dist/ && cp CHANGELOG.md dist/ && cp LICENSE.md dist/ && cp index.d.ts dist/",
-    "build:cjs": "tsc -p tsconfig.json --outDir ./dist/cjs --module commonjs",
+    "copy:assets": "node scripts/finalize-package.js",
+    "build:cjs": "tsc -p tsconfig.cjs.json",
     "build:esm": "tsc -p tsconfig.json",
-    "test": "AVA_MODE_ON=true nyc --reporter=lcov --reporter=html --reporter=text --reporter=text-summary ava --serial --verbose && npm run test:types",
-    "test:ci": "AVA_MODE_ON=true nyc --reporter=lcov --reporter=text --reporter=text-summary --reporter=clover ava --serial --verbose && npm run test:types",
+    "build": "rm -rf dist && npm run build:cjs && npm run build:esm && npm run copy:assets",
+    "test": "npm run package && AVA_MODE_ON=true nyc --reporter=lcov --reporter=html --reporter=text --reporter=text-summary ava --serial --verbose && npm run test:types",
+    "test:ci": "npm run package && AVA_MODE_ON=true nyc --reporter=lcov --reporter=text --reporter=text-summary --reporter=clover ava --serial --verbose && npm run test:types",
     "test:deno": "npm run package && node scripts/prepare-deno-test.js && deno test --config .deno-test/deno.json --allow-env --allow-net=127.0.0.1 tests/deno",
-    "test:types": "tsc -p tsconfig.types.json",
+    "test:types": "tsc -p tsconfig.types.json && tsc -p tsconfig.types.esm.json",
     "check:lint": "eslint src",
     "check:lint:ci": "eslint src -f json -o reports/eslint.json || exit 0",
-    "check:circular": "dpdm --circular src/index.js || exit 0",
+    "check:circular": "dpdm --circular src/index.ts || exit 0",
     "check:duplicates": "jscpd src --threshold 5",
     "check:security": "npm audit --recursive --audit-level=high --omit=dev",
     "format": "prettier --write .",
@@ -42,13 +43,36 @@
     "pre-commit": "npm run test && npx lint-staged",
     "commit-msg": "commitlint --edit",
     "commit": "git-cz",
-    "package": "npm run build:cjs && npm run build:esm && npm run copy:assets && npm run check:package",
+    "package": "npm run build && npm run check:package",
     "check:package": "node scripts/check-package.js",
     "clean": "rm -rf dist && git clean -xdf node_modules",
     "setup": "npm install",
     "test:sample": "npm run package && cd examples/sample-app && npm run test:local"
   },
   "nyc": {
+    "include": [
+      "src/**/*.ts",
+      "dist/cjs/**/*.js"
+    ],
+    "exclude": [
+      "__tests__/**",
+      "tests/**",
+      "scripts/**",
+      "examples/**",
+      "coverage/**",
+      ".nyc_output/**",
+      "dist/esm/**",
+      "dist/cjs/index.js",
+      "src/ambient.d.ts",
+      "src/types.ts",
+      "src/index.ts"
+    ],
+    "extension": [
+      ".ts",
+      ".js"
+    ],
+    "sourceMap": true,
+    "instrument": true,
     "check-coverage": true,
     "statements": 78,
     "branches": 78,
@@ -77,10 +101,12 @@
     "@babel/core": "8.0.6",
     "@babel/eslint-parser": "8.0.6",
     "@babel/preset-env": "8.0.6",
+    "@babel/preset-typescript": "8.0.7",
     "@commitlint/config-conventional": "21.2.3",
     "@digitalroute/cz-conventional-changelog-for-jira": "8.0.1",
     "@eslint/js": "10.0.1",
     "@size-limit/file": "12.1.0",
+    "@types/node": "25.6.0",
     "ava": "8.0.1",
     "basic-auth": "2.0.1",
     "body-parser": "2.4.0",
@@ -146,7 +172,7 @@
     ]
   },
   "lint-staged": {
-    "*.js": "eslint --cache --fix",
+    "*.{js,ts}": "eslint --cache --fix",
     "*.{json,js,md,ts}": "prettier --write"
   },
   "config": {

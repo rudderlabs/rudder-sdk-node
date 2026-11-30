@@ -9,7 +9,7 @@ const { setImmediate: nextTurn, setTimeout } = require('node:timers/promises');
 const { AssertionError } = require('assert');
 const { inspect } = require('node:util');
 
-const Analytics = require('../src/index');
+const Analytics = require('../dist/cjs/index');
 const { version } = require('../package.json');
 
 const { spy, stub } = Sinon;
