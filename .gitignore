@@ -1,5 +1,6 @@
 node_modules
 .deno-test
+.consumer-pack
 coverage
 .nyc_output
 coverage.lcov
