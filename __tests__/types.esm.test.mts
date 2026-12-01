@@ -69,3 +69,14 @@ new Analytics('write-key', { beforeEnqueue: () => 'event' });
 
 const asyncErrorHandler: Analytics.ErrorHandler = async () => {};
 new Analytics('write-key', { errorHandler: asyncErrorHandler });
+
+const writeKey: string = client.writeKey;
+const enabled: boolean = client.enable;
+void writeKey;
+void enabled;
+
+// @ts-expect-error Internal fields are not exposed in generated declarations.
+void client.queue;
+
+// @ts-expect-error Internal methods are not exposed in generated declarations.
+void client._flushBatch;
