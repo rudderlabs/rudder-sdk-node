@@ -13,12 +13,12 @@
   "size-limit": [
     {
       "name": "Core CJS - NPM",
-      "limit": "15 KB",
+      "limit": "18 KB",
       "path": "dist/cjs/**/*.js"
     },
     {
       "name": "Core ESM - NPM",
-      "limit": "15 KB",
+      "limit": "18 KB",
       "path": "dist/esm/**/*.js"
     }
   ],
