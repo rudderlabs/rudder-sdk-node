@@ -243,35 +243,63 @@ const SIZE_ERROR = 'Your message must be < 32kb.';
 const SIZE_WARNING = `${SIZE_ERROR} This is currently surfaced as a warning. Please update your code`;
 
 export class Analytics {
-  queue: QueueItem[];
-  queueBytes: number;
-  queueItemBytes: WeakMap<QueueItem, number>;
-  pQueue: BullQueue | undefined;
-  pQueueInitialized: boolean;
-  pQueueOpts: PersistenceQueueOptions | undefined;
-  pJobOpts: PersistenceQueueJobOptions;
-  pCallbacksMap: Map<string, apiCallback[]>;
-  writeKey: string;
-  host: string;
-  path: string;
-  axiosInstance: AxiosInstance;
-  timeout: number | string | false;
-  flushAt: number;
-  maxQueueSize: number;
-  maxInternalQueueSize: number;
-  flushInterval: number;
-  flushed: boolean;
-  errorHandler: ErrorHandler | undefined;
-  flushing: Promise<FlushData | undefined> | null;
-  nextFlush: Promise<FlushData | undefined> | null;
-  logLevel: LogLevel;
-  gzip: boolean;
+  /** @internal */
+  private queue: QueueItem[];
+  /** @internal */
+  private queueBytes: number;
+  /** @internal */
+  private queueItemBytes: WeakMap<QueueItem, number>;
+  /** @internal */
+  private pQueue: BullQueue | undefined;
+  /** @internal */
+  private pQueueInitialized: boolean;
+  /** @internal */
+  private pQueueOpts: PersistenceQueueOptions | undefined;
+  /** @internal */
+  private pJobOpts: PersistenceQueueJobOptions;
+  /** @internal */
+  private pCallbacksMap: Map<string, apiCallback[]>;
+  readonly writeKey: string;
+  /** @internal */
+  private host: string;
+  /** @internal */
+  private path: string;
+  /** @internal */
+  private axiosInstance: AxiosInstance;
+  /** @internal */
+  private timeout: number | string | false;
+  /** @internal */
+  private flushAt: number;
+  /** @internal */
+  private maxQueueSize: number;
+  /** @internal */
+  private maxInternalQueueSize: number;
+  /** @internal */
+  private flushInterval: number;
+  /** @internal */
+  private flushed: boolean;
+  /** @internal */
+  private errorHandler: ErrorHandler | undefined;
+  /** @internal */
+  private flushing: Promise<FlushData | undefined> | null;
+  /** @internal */
+  private nextFlush: Promise<FlushData | undefined> | null;
+  /** @internal */
+  private logLevel: LogLevel;
+  /** @internal */
+  private gzip: boolean;
   readonly enable!: boolean;
-  logger: Logger;
-  beforeEnqueue: BeforeEnqueueCallback | undefined;
-  beforeEnqueueOnError: BeforeEnqueueOnError;
-  timer?: TimerHandle | null;
-  flushTimer?: TimerHandle | null;
+  /** @internal */
+  private logger: Logger;
+  /** @internal */
+  private beforeEnqueue: BeforeEnqueueCallback | undefined;
+  /** @internal */
+  private beforeEnqueueOnError: BeforeEnqueueOnError;
+  /** @internal */
+  private timer?: TimerHandle | null;
+  /** @internal */
+  private flushTimer?: TimerHandle | null;
+  /** @internal */
   state?: AnalyticsState;
 
   /**
@@ -368,7 +396,8 @@ export class Analytics {
     }
   }
 
-  _deserializeJobData(job: BullJob): PersistenceJobData | undefined {
+  /** @internal */
+  private _deserializeJobData(job: BullJob): PersistenceJobData | undefined {
     try {
       if (job.data?.version === JOB_DATA_VERSION && typeof job.data.eventData === 'string') {
         return JSON.parse(job.data.eventData) as PersistenceJobData;
@@ -384,7 +413,8 @@ export class Analytics {
     return undefined;
   }
 
-  addPersistentQueueProcessor(): void {
+  /** @internal */
+  private addPersistentQueueProcessor(): void {
     const _isErrorRetryable = this._isErrorRetryable.bind(this);
     const rdone = (callbacks: apiCallback[], err?: AnalyticsError): void => {
       callbacks.forEach((callback_) => {
@@ -642,14 +672,18 @@ export class Analytics {
       });
   }
 
-  _getDataForPersistenceQueue(jobData: PersistenceJobData): SerializedPersistenceJobPayload {
+  /** @internal */
+  private _getDataForPersistenceQueue(
+    jobData: PersistenceJobData,
+  ): SerializedPersistenceJobPayload {
     return {
       version: JOB_DATA_VERSION,
       eventData: JSON.stringify(jobData),
     };
   }
 
-  _validate(message: unknown, type?: string, afterHook: boolean = false): void {
+  /** @internal */
+  private _validate(message: unknown, type?: string, afterHook: boolean = false): void {
     // With a hook, its result is validated instead (see _beforeEnqueue())
     if (this.beforeEnqueue && !afterHook) {
       return;
@@ -657,7 +691,8 @@ export class Analytics {
     this._validateMessage(message, type, afterHook);
   }
 
-  _validateMessage(message: unknown, type?: string, afterHook: boolean = false): void {
+  /** @internal */
+  private _validateMessage(message: unknown, type?: string, afterHook: boolean = false): void {
     try {
       looselyValidate(message, type);
     } catch (e) {
@@ -731,9 +766,9 @@ export class Analytics {
    * Add a `message` of type `type` to the queue and
    * check whether it should be flushed.
    *
-   * @api private
+   * @internal
    */
-  enqueue(type: EventType, message: AnalyticsMessage, callback?: apiCallback): void {
+  private enqueue(type: EventType, message: AnalyticsMessage, callback?: apiCallback): void {
     if (this.queue.length >= this.maxInternalQueueSize) {
       const error = new Error(
         `not adding events for processing as queue size ${this.queue.length} >= than max configuration ${this.maxInternalQueueSize}`,
@@ -836,9 +871,9 @@ export class Analytics {
    * Run `beforeEnqueue` on a copy of the enriched `message`. Returns the event to queue, or
    * null to drop it. Hook errors follow `beforeEnqueueOnError` and never leave the SDK.
    *
-   * @api private
+   * @internal
    */
-  _beforeEnqueue(
+  private _beforeEnqueue(
     type: EventType,
     message: BeforeEnqueueEvent,
     rawMessage: AnalyticsMessage,
@@ -890,9 +925,9 @@ export class Analytics {
   /**
    * Whether the queue holds a full batch, by event count or by bytes.
    *
-   * @api private
+   * @internal
    */
-  _isBatchReady(): boolean {
+  private _isBatchReady(): boolean {
     return (
       this.queue.length >= this.flushAt ||
       BATCH_ENVELOPE_BYTES + this.queueBytes >= this.maxQueueSize
@@ -903,9 +938,9 @@ export class Analytics {
    * UTF-8 bytes a queue item adds to the request body, including the `sentAt` that
    * flush() sets on it.
    *
-   * @api private
+   * @internal
    */
-  _measureItemBytes(item: QueueItem): number {
+  private _measureItemBytes(item: QueueItem): number {
     const json = JSON.stringify(item.message);
     // undefined is serialized as null inside the batch array
     const bytes = Buffer.byteLength(json ?? 'null', 'utf8');
@@ -916,9 +951,9 @@ export class Analytics {
    * Size of a queue item as measured on enqueue(). Items pushed onto `this.queue`
    * directly were never measured, so they are measured here.
    *
-   * @api private
+   * @internal
    */
-  _itemBytes(item: QueueItem): number {
+  private _itemBytes(item: QueueItem): number {
     const bytes = this.queueItemBytes.get(item);
     return bytes === undefined ? this._measureItemBytes(item) : bytes;
   }
@@ -928,9 +963,9 @@ export class Analytics {
    * no more than `maxQueueSize` bytes. The first item is always taken, so an item
    * larger than `maxQueueSize` is still sent, on its own.
    *
-   * @api private
+   * @internal
    */
-  _takeBatch(): QueueItem[] {
+  private _takeBatch(): QueueItem[] {
     let count = 0;
     let batchBytes = 0;
     while (count < this.flushAt && count < this.queue.length) {
@@ -945,7 +980,8 @@ export class Analytics {
     return this.queue.splice(0, count);
   }
 
-  setupFlushTimer(): void {
+  /** @internal */
+  private setupFlushTimer(): void {
     if (this.flushInterval && !this.flushTimer) {
       this.logger.debug('no existing flush timer, creating new one');
       this.flushTimer = setTimeout(() => {
@@ -959,9 +995,9 @@ export class Analytics {
    * its events' callbacks (and errorHandler) and logged, so its rejection is consumed
    * here instead of becoming an unhandled rejection.
    *
-   * @api private
+   * @internal
    */
-  async _flushFromTimer(): Promise<void> {
+  private async _flushFromTimer(): Promise<void> {
     try {
       await this.flush();
     } catch (err) {
@@ -1015,9 +1051,9 @@ export class Analytics {
    * drain share the next one, which starts once it settles and sends everything queued
    * by then, so any number of them costs one extra drain.
    *
-   * @api private
+   * @internal
    */
-  _scheduleDrain(): Promise<FlushData | undefined> {
+  private _scheduleDrain(): Promise<FlushData | undefined> {
     if (this.nextFlush) {
       return this.nextFlush;
     }
@@ -1034,9 +1070,9 @@ export class Analytics {
   /**
    * Start a drain and track it as the one in flight until it settles.
    *
-   * @api private
+   * @internal
    */
-  _startDrain(): Promise<FlushData | undefined> {
+  private _startDrain(): Promise<FlushData | undefined> {
     // Reserve the slot first: _drain() reaches post() synchronously, and a request hook
     // calling flush() from there must see a drain in flight.
     let settle!: (value: PromiseLike<FlushData | undefined> | FlushData | undefined) => void;
@@ -1060,9 +1096,9 @@ export class Analytics {
    * to the next drain, so it settles even while events keep arriving. Resolves with the
    * last batch sent.
    *
-   * @api private
+   * @internal
    */
-  async _drain(): Promise<FlushData | undefined> {
+  private async _drain(): Promise<FlushData | undefined> {
     const lastQueued = this.queue[this.queue.length - 1];
     let data: FlushData | undefined;
     while (this.queue.includes(lastQueued)) {
@@ -1091,9 +1127,9 @@ export class Analytics {
    * Send the next batch. Resolves with the batch sent, or BATCH_NOT_SENT if the
    * persistent queue rejected it.
    *
-   * @api private
+   * @internal
    */
-  async _flushBatch(): Promise<FlushBatchResult> {
+  private async _flushBatch(): Promise<FlushBatchResult> {
     if (this.pQueue && !this.pQueueInitialized) {
       // Keep the events queued, rather than drop them, until the persistent queue is ready.
       this.logger.error('persistent queue not ready');
@@ -1253,7 +1289,8 @@ export class Analytics {
     return undefined;
   }
 
-  _isErrorRetryable(error: AxiosError): boolean {
+  /** @internal */
+  private _isErrorRetryable(error: AxiosError): boolean {
     if (error.response) {
       this.logger.error(
         `Response error status: ${error.response.status}\nResponse error code: ${error.code}`,
