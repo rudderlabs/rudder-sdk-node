@@ -1,20 +1,24 @@
 import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { IAxiosRetryConfig } from 'axios-retry';
 
+/** @internal */
 export type LogMethod = 'log' | 'debug' | 'info' | 'warn' | 'error';
 
-export type KnownLogLevel = LogMethod | 'none';
+export type KnownLogLevel = 'log' | 'debug' | 'info' | 'warn' | 'error' | 'none';
 
 export type LogLevel = KnownLogLevel | (string & {});
 
+/** @internal */
 export type LogProvider = Record<LogMethod, (...args: unknown[]) => void>;
 
 export type EventType = 'identify' | 'group' | 'track' | 'page' | 'screen' | 'alias';
 
 export type BeforeEnqueueOnError = 'send' | 'drop';
 
+/** @internal */
 export type AnalyticsState = 'idle' | 'running';
 
+/** @internal */
 export type TimerHandle = object | number;
 
 export type AnalyticsError = Error & {
@@ -143,7 +147,10 @@ export type BeforeEnqueueEvent = apiObject & {
     | (AliasParams & { type: 'alias' })
   );
 
-export type BeforeEnqueueCallback = (event: BeforeEnqueueEvent) => BeforeEnqueueEvent | null;
+export type BeforeEnqueueCallback = (
+  this: { readonly writeKey: string; readonly enable: boolean },
+  event: BeforeEnqueueEvent,
+) => BeforeEnqueueEvent | null;
 
 export interface BatchPayload {
   batch: BeforeEnqueueEvent[];
@@ -160,7 +167,7 @@ export type apiCallback = (error?: AnalyticsError, data?: FlushData) => void;
 
 export type FlushCallback = (error?: AnalyticsError, data?: FlushData) => void;
 
-export type ErrorHandler = (error: AnalyticsError) => void | Promise<void>;
+export type ErrorHandler = (error: AnalyticsError) => unknown;
 
 /**
  * Represents the constructor options object.
@@ -218,18 +225,21 @@ export interface PersistenceQueueOptions {
 
 export type PersistenceQueueCallback = (error?: Error | string) => void;
 
+/** @internal */
 export interface QueueItem {
   message: BeforeEnqueueEvent;
   callback: apiCallback;
 }
 
+/** @internal */
 export interface SerializedPersistenceJobPayload {
   version: number;
   eventData: string;
 }
 
+/** @internal */
 export interface PersistenceRequestPayload {
-  auth: {
+  auth?: {
     username: string;
     password?: string;
   };
@@ -238,6 +248,7 @@ export interface PersistenceRequestPayload {
   data: BatchPayload;
 }
 
+/** @internal */
 export interface PersistenceJobData {
   jobId: string;
   description: string;
@@ -245,13 +256,16 @@ export interface PersistenceJobData {
   attempts: number;
 }
 
+/** @internal */
 export interface BullJob {
   data?: Partial<SerializedPersistenceJobPayload>;
   remove(): Promise<void>;
 }
 
+/** @internal */
 export type BullDoneCallback = (error?: Error | null, result?: unknown) => void;
 
+/** @internal */
 export interface BullQueue {
   isReady(): Promise<unknown>;
   getActive(): Promise<BullJob[]>;
@@ -265,9 +279,11 @@ export interface BullQueue {
   process(handler: (job: BullJob, done: BullDoneCallback) => void): void;
 }
 
+/** @internal */
 export interface BullQueueOptions {
   redis: PersistenceQueueRedisOptions;
   prefix?: string;
 }
 
+/** @internal */
 export type BullConstructor = new (queueName: string, options?: BullQueueOptions) => BullQueue;

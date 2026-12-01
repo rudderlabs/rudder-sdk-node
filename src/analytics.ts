@@ -504,10 +504,12 @@ export class Analytics {
             axiosInstance
               .post(`${host}${path}`, requestData, {
                 ...req,
-                auth: {
-                  username: req.auth.username,
-                  password: req.auth.password ?? '',
-                },
+                auth: req.auth
+                  ? {
+                      username: req.auth.username,
+                      password: req.auth.password ?? '',
+                    }
+                  : undefined,
                 headers: requestHeaders,
               })
               .then(() => {
@@ -1348,10 +1350,6 @@ export namespace Analytics {
   export type PersistenceQueueCallback = Types.PersistenceQueueCallback;
   export type LogLevel = Types.LogLevel;
   export type KnownLogLevel = Types.KnownLogLevel;
-  export type LogMethod = Types.LogMethod;
-  export type LogProvider = Types.LogProvider;
-  export type QueueItem = Types.QueueItem;
-  export type AnalyticsState = Types.AnalyticsState;
 }
 
 export default Analytics;
