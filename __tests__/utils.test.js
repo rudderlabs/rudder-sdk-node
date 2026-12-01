@@ -152,6 +152,66 @@ test('cloneDeep handles cross-realm Dates, Date subclasses, custom Date toJSON, 
   t.deepEqual(Array.from(clonedCrossRealmSet), [{ n: 8 }]);
 });
 
+test('cloneDeep returns unhandled built-in tags as-is and preserves URL and Error payloads', async (t) => {
+  class SerializableError extends Error {
+    toJSON() {
+      return { message: this.message };
+    }
+  }
+
+  const url = new URL('https://example.com');
+  const cause = new Error('root cause');
+  const err = new SerializableError('boom', { cause });
+  const weakMap = new WeakMap();
+  const promise = Promise.resolve('ok');
+
+  const cloned = cloneDeep({ url, err, weakMap, promise });
+  t.is(cloned.url, url);
+  t.is(cloned.err, err);
+  t.is(cloned.err.message, 'boom');
+  t.is(cloned.err.cause, cause);
+  t.is(cloned.weakMap, weakMap);
+  t.is(cloned.promise, promise);
+
+  const sentBodies = [];
+  const hookMessages = [];
+  const client = new Analytics('test-key', {
+    gzip: false,
+    flushAt: 10,
+    flushInterval: 60_000,
+    logLevel: 'none',
+    retryCount: 0,
+    axiosInstance: {
+      post: async (_url, data) => {
+        sentBodies.push(JSON.parse(JSON.stringify(data)));
+        return { status: 200 };
+      },
+    },
+    beforeEnqueue(event) {
+      if (event.properties && event.properties.err) {
+        hookMessages.push(event.properties.err.message);
+      }
+      return event;
+    },
+  });
+  client.flushed = true;
+
+  t.notThrows(() => {
+    client.track({
+      userId: 'u',
+      event: 'Unhandled Tags',
+      properties: { link: url, err },
+    });
+  });
+
+  await client.flush();
+
+  t.deepEqual(hookMessages, ['boom']);
+  t.is(sentBodies.length, 1);
+  t.is(sentBodies[0].batch[0].properties.link, 'https://example.com/');
+  t.deepEqual(sentBodies[0].batch[0].properties.err, { message: 'boom' });
+});
+
 test('valueType matches legacy component-type classifications', (t) => {
   t.is(valueType(undefined), 'undefined');
   t.is(valueType(null), 'null');

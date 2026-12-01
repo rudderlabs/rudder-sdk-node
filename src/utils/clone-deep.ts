@@ -152,6 +152,10 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
     return cloned as T;
   }
 
+  if (tag !== '[object Object]' && tag !== '[object Arguments]') {
+    return value;
+  }
+
   const cloned = Object.create(prototype) as Record<PropertyKey, unknown>;
   seen.set(value, cloned);
   copyOwnEnumerableProperties(value, cloned, seen);
