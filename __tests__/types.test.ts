@@ -51,3 +51,6 @@ new Analytics('write-key', { beforeEnqueueOnError: 'retry' });
 
 // @ts-expect-error beforeEnqueue must return an event or null.
 new Analytics('write-key', { beforeEnqueue: () => 'event' });
+
+const asyncErrorHandler: Analytics.ErrorHandler = async () => {};
+new Analytics('write-key', { errorHandler: asyncErrorHandler });
