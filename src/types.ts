@@ -160,7 +160,7 @@ export type apiCallback = (error?: AnalyticsError, data?: FlushData) => void;
 
 export type FlushCallback = (error?: AnalyticsError, data?: FlushData) => void;
 
-export type ErrorHandler = (error: AnalyticsError) => void;
+export type ErrorHandler = (error: AnalyticsError) => void | Promise<void>;
 
 /**
  * Represents the constructor options object.

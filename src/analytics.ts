@@ -1187,7 +1187,7 @@ export class Analytics {
           this.state = 'idle';
           return data;
         })
-        .catch((error: AnalyticsError) => {
+        .catch(async (error: AnalyticsError): Promise<FlushBatchResult> => {
           if (this.timer) {
             clearTimeout(this.timer as ReturnType<typeof setTimeout>);
           }
@@ -1205,7 +1205,7 @@ export class Analytics {
           // The items are back in the queue for the retry above; report the error
           // instead of rejecting, so flush() stops here rather than retrying at once.
           if (typeof this.errorHandler === 'function') {
-            this.errorHandler(error);
+            await this.errorHandler(error);
           }
           return BATCH_NOT_SENT;
         });
@@ -1217,7 +1217,7 @@ export class Analytics {
           done();
           return Promise.resolve(data);
         })
-        .catch((err: AxiosError) => {
+        .catch(async (err: AxiosError): Promise<FlushBatchResult> => {
           redactCredentials(err);
           this.logger.error(`Error: ${err.response ? err.response.statusText : err.code}`);
           const isDuringTestExecution =
@@ -1230,7 +1230,7 @@ export class Analytics {
 
           if (typeof this.errorHandler === 'function') {
             done(isDuringTestExecution ? undefined : err);
-            this.errorHandler(err);
+            await this.errorHandler(err);
             return undefined;
           }
 

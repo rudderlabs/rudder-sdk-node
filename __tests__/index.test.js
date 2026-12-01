@@ -614,6 +614,61 @@ test('flush - awaited flush reports failures through event callbacks', async (t)
   t.is(callback.firstCall.firstArg.code, 'ECONNREFUSED');
 });
 
+test('flush - waits for an async errorHandler to finish before resolving', async (t) => {
+  let handlerFinished = false;
+  const client = createUnreachableClient({
+    errorHandler: async () => {
+      await setTimeout(25);
+      handlerFinished = true;
+    },
+  });
+  client.flushed = true;
+  client.track({ event: 'unreachable', userId: 'user-1' });
+
+  t.is(await client.flush(), undefined);
+  t.true(handlerFinished);
+});
+
+test('flush - async errorHandler rejection is caught without an unhandled rejection', async (t) => {
+  const unhandled = recordUnhandledRejections();
+  try {
+    let httpHandlerRejected = false;
+    const httpClient = createUnreachableClient({
+      errorHandler: async () => {
+        await setTimeout(20);
+        httpHandlerRejected = true;
+        throw new Error('async http errorHandler failed');
+      },
+    });
+    httpClient.flushed = true;
+    httpClient.track({ event: 'unreachable', userId: 'user-1' });
+
+    t.is(await httpClient.flush(), undefined);
+    t.true(httpHandlerRejected);
+
+    let pQueueHandlerRejected = false;
+    const pQueueClient = createUnreachableClient({
+      errorHandler: async () => {
+        await setTimeout(20);
+        pQueueHandlerRejected = true;
+        throw new Error('async pQueue errorHandler failed');
+      },
+    });
+    pQueueClient.flushed = true;
+    pQueueClient.pQueue = { add: () => Promise.reject(new Error('redis down')) };
+    pQueueClient.pQueueInitialized = true;
+    pQueueClient.queue = [{ message: 'a', callback: noop }];
+
+    t.is(await pQueueClient.flush(), undefined);
+    t.true(pQueueHandlerRejected);
+
+    await setTimeout(20);
+    t.deepEqual(unhandled.rejections, []);
+  } finally {
+    unhandled.stop();
+  }
+});
+
 test('flush - persistent queue push failure requeues events without an unhandled rejection', async (t) => {
   const unhandled = recordUnhandledRejections();
   try {
