@@ -5,10 +5,12 @@ import join from 'join-component';
 // RudderStack messages can be a maximum of 32kb.
 const MAX_SIZE = 32 * 1024;
 const SENT_AT_SAMPLE = new Date(0);
+/** @internal */
 export const SENT_AT_FIELD_BYTES = Buffer.byteLength(`,"sentAt":${JSON.stringify(SENT_AT_SAMPLE)}`);
 
 type RawEventRecord = Record<string, unknown>;
 
+/** @internal */
 export interface ValidateEventOptions {
   skipSize?: boolean;
 }
@@ -99,12 +101,15 @@ function validateGenericEvent(event: unknown, skipSize: boolean): asserts event 
   });
 }
 
+/** @internal */
 export function isOversizedBeforeFlush(event: unknown): boolean {
   return Buffer.byteLength(JSON.stringify(event), 'utf8') >= MAX_SIZE;
 }
 
 /**
  * Validate an event.
+ *
+ * @internal
  */
 export function looselyValidateEvent(
   event: unknown,
@@ -139,4 +144,5 @@ export function looselyValidateEvent(
   }
 }
 
+/** @internal */
 export default looselyValidateEvent;

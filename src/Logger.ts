@@ -2,6 +2,7 @@ import type { KnownLogLevel, LogMethod, LogProvider } from './types.js';
 
 const LOG_MSG_PREFIX = 'Rudder';
 
+/** @internal */
 export const LOG_LEVEL_MAP: Readonly<Record<KnownLogLevel, number>> = {
   log: 0,
   debug: 1,
@@ -13,6 +14,8 @@ export const LOG_LEVEL_MAP: Readonly<Record<KnownLogLevel, number>> = {
 
 /**
  * Service to log messages/data to output provider, default is console.
+ *
+ * @internal
  */
 export class Logger {
   minLogLevel: number;
@@ -77,4 +80,5 @@ export class Logger {
   }
 }
 
+/** @internal */
 export default Logger;
