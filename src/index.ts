@@ -7,5 +7,33 @@ registerBullLoader(() => {
   return requireModule('bull') as BullConstructor;
 });
 
-export * from './types.js';
+export type {
+  AliasParams,
+  AnalyticsError,
+  AnalyticsMessage,
+  apiCallback,
+  apiObject,
+  BatchPayload,
+  BeforeEnqueueCallback,
+  BeforeEnqueueEvent,
+  BeforeEnqueueOnError,
+  constructorOptions,
+  ErrorHandler,
+  EventType,
+  FlushCallback,
+  FlushData,
+  GroupParams,
+  IdentifyParams,
+  IdentityOptions,
+  integrationOptions,
+  KnownLogLevel,
+  LogLevel,
+  PageParams,
+  PersistenceQueueCallback,
+  PersistenceQueueJobOptions,
+  PersistenceQueueOptions,
+  PersistenceQueueRedisOptions,
+  ScreenParams,
+  TrackParams,
+} from './types.js';
 export { Analytics, default } from './analytics.js';

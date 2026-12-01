@@ -725,6 +725,48 @@ test('createPersistenceQueue - reports a failed requeue of the active job withou
   }
 });
 
+test('addPersistentQueueProcessor - handles a persisted job whose request omits auth', async (t) => {
+  const post = Sinon.stub().resolves({ status: 200 });
+  const client = createUnreachableClient({
+    axiosInstance: { post },
+    gzip: false,
+  });
+  let processor;
+  client.pQueue = {
+    on: noop,
+    process: (handler) => {
+      processor = handler;
+    },
+  };
+  client.pJobOpts = {};
+  client.addPersistentQueueProcessor();
+
+  const job = {
+    data: client._getDataForPersistenceQueue({
+      jobId: 'job-no-auth',
+      description: 'job-no-auth',
+      attempts: 0,
+      request: {
+        headers: {},
+        data: { batch: [], timestamp: new Date(), sentAt: new Date() },
+      },
+    }),
+  };
+
+  await new Promise((resolve, reject) => {
+    processor(job, (err) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  });
+
+  t.true(post.calledOnce);
+  t.is(post.firstCall.args[2].auth, undefined);
+});
+
 test('flush - time out if configured', async (t) => {
   const client = await createClient({ timeout: 50, retryCount: 0 });
   const callback = spy();
