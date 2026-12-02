@@ -75,6 +75,15 @@ new Analytics('write-key', { errorHandler: (err) => err.message });
 new Analytics('write-key', { errorHandler: async (err) => err.message });
 
 new Analytics('write-key', {
+  axiosRetryConfig: {
+    onRetry: (_count, error) => {
+      const contentType = error.config?.headers.get('Content-Type');
+      void contentType;
+    },
+  },
+});
+
+new Analytics('write-key', {
   beforeEnqueue(event) {
     const key: string = this.writeKey;
     const isEnabled: boolean = this.enable;

@@ -86,6 +86,7 @@ const BATCH_NOT_SENT = Symbol('batch not sent');
 type FlushBatchResult = FlushData | typeof BATCH_NOT_SENT | undefined;
 
 type MutableObject = Record<string, unknown>;
+type AxiosHeadersInstance = InstanceType<typeof axios.AxiosHeaders>;
 
 type ErrorWithTransport = {
   message?: string;
@@ -110,14 +111,22 @@ function diagnosticSnapshot(
   if (value instanceof Date) return new Date(value.getTime());
   if (seen.has(value)) return seen.get(value);
   const isArray = Array.isArray(value);
+  const isAxiosHeaders = value instanceof axios.AxiosHeaders;
   if (
     !isArray &&
-    !(value instanceof axios.AxiosHeaders) &&
+    !isAxiosHeaders &&
     ![Object.prototype, null].includes(Object.getPrototypeOf(value) as object | null)
   ) {
     return undefined;
   }
-  const snapshot: unknown[] | MutableObject = isArray ? [] : {};
+  let snapshot: unknown[] | AxiosHeadersInstance | MutableObject;
+  if (isArray) {
+    snapshot = [];
+  } else if (isAxiosHeaders) {
+    snapshot = new axios.AxiosHeaders();
+  } else {
+    snapshot = {};
+  }
   seen.set(value, snapshot);
   for (const [key, entry] of Object.entries(value)) {
     const copy = diagnosticSnapshot(entry, seen);
@@ -131,6 +140,25 @@ function diagnosticSnapshot(
     }
   }
   return snapshot;
+}
+
+function stripAuthorization(target: MutableObject | AxiosHeadersInstance): void {
+  if (target instanceof axios.AxiosHeaders) {
+    target.delete('authorization');
+  }
+  for (const [name, entry] of Object.entries(target)) {
+    if (name.toLowerCase() === 'authorization') {
+      delete (target as MutableObject)[name];
+    } else if (
+      entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      !Buffer.isBuffer(entry) &&
+      !(entry instanceof Date)
+    ) {
+      stripAuthorization(entry as MutableObject | AxiosHeadersInstance);
+    }
+  }
 }
 
 function requestSnapshot(config: unknown): InternalAxiosRequestConfig | undefined {
@@ -149,15 +177,31 @@ function requestSnapshot(config: unknown): InternalAxiosRequestConfig | undefine
   const snapshot = diagnosticSnapshot(
     Object.fromEntries(Object.entries(config).filter(([key]) => !omitted.has(key))),
   ) as MutableObject | undefined;
-  if (snapshot && snapshot.headers && typeof snapshot.headers === 'object') {
-    const headers = snapshot.headers as MutableObject;
-    Object.keys(headers)
-      .filter((name) => name.toLowerCase() === 'authorization')
-      .forEach((name) => {
-        delete headers[name];
-      });
+  if (!snapshot) return undefined;
+  if (
+    snapshot.headers &&
+    typeof snapshot.headers === 'object' &&
+    !Array.isArray(snapshot.headers)
+  ) {
+    let headers = snapshot.headers as MutableObject | AxiosHeadersInstance;
+    if (!(headers instanceof axios.AxiosHeaders)) {
+      const wrapped = new axios.AxiosHeaders();
+      for (const [key, entry] of Object.entries(headers)) {
+        Object.defineProperty(wrapped, key, {
+          value: entry,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+      headers = wrapped;
+    }
+    stripAuthorization(headers);
+    snapshot.headers = headers;
+  } else {
+    snapshot.headers = new axios.AxiosHeaders();
   }
-  return snapshot as InternalAxiosRequestConfig | undefined;
+  return snapshot as unknown as InternalAxiosRequestConfig;
 }
 
 /**
