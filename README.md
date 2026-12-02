@@ -39,7 +39,36 @@ $ npm install @rudderstack/rudder-sdk-node
 
 ## Using the SDK
 
-To create a global RudderStack client object and use it for the subsequent event calls, run the following snippet:
+To create a global RudderStack client object and use it for the subsequent event calls, import the SDK using either **ESM** or **CommonJS**.
+
+### ESM (JavaScript / TypeScript)
+
+```javascript
+import Analytics from '@rudderstack/rudder-sdk-node';
+
+const client = new Analytics(WRITE_KEY, {
+  dataPlaneUrl: DATA_PLANE_URL, // default: https://hosted.rudderlabs.com
+});
+```
+
+TypeScript projects can also import the package types directly:
+
+```typescript
+import Analytics, { type TrackParams } from '@rudderstack/rudder-sdk-node';
+
+const client = new Analytics(WRITE_KEY, {
+  dataPlaneUrl: DATA_PLANE_URL,
+});
+
+const event: TrackParams = {
+  userId: 'user-123',
+  event: 'Order Completed',
+};
+
+client.track(event);
+```
+
+### CommonJS
 
 ```javascript
 const Analytics = require('@rudderstack/rudder-sdk-node');
@@ -48,6 +77,24 @@ const client = new Analytics(WRITE_KEY, {
   dataPlaneUrl: DATA_PLANE_URL, // default: https://hosted.rudderlabs.com
 });
 ```
+
+## Upgrading to v4
+
+v4.0.0 preserves the existing analytics API, wire payloads, and both `import Analytics from '@rudderstack/rudder-sdk-node'` and `const Analytics = require('@rudderstack/rudder-sdk-node')`.
+
+### Breaking changes
+
+- **Minimum Node.js version**: raised from `>=16.13.0` to `>=22.0.0` (active Node.js LTS releases).
+- **Native ESM artifact**: `dist/esm/` now ships genuine ESM (`export default Analytics`) instead of CommonJS (`module.exports`).
+- **Separate ESM and CommonJS classes**: `import` and `require()` now load different builds. If one process loads the SDK both ways, it gets two `Analytics` classes. Each client works independently, but `instanceof Analytics` fails across the two builds. Load the SDK through one module system in each process.
+- **Conditional `exports` map**: package imports are encapsulated to `@rudderstack/rudder-sdk-node` and `@rudderstack/rudder-sdk-node/package.json`. Undocumented deep imports into internal files are no longer supported.
+- **Generated TypeScript declarations**: declarations are generated from strict TypeScript source instead of a handwritten `index.d.ts`. `FlushCallback` types `data` as `BatchPayload | Uint8Array`, and Axios options use strict `axios` / `axios-retry` types.
+- **`flush()` return type**: `flush()` now resolves to `FlushData | undefined` instead of `void`. The runtime behavior is unchanged, but typed callers that declare `Promise<void>` no longer compile. For example, `(): Promise<void> => client.flush()` fails. Use `async (): Promise<void> => { await client.flush(); }` or widen the declared type.
+
+### Key improvements in v4
+
+- Native ESM and first-class CommonJS support, plus Deno type checking without `@ts-ignore` or `--allow-read`.
+- Direct runtime dependencies reduced from 10 to 3 (`axios`, `axios-retry`, `ms`, plus optional `bull`), removing legacy CJS micro-dependencies and reducing install size and alert churn.
 
 ## Using the SDK with Deno
 
