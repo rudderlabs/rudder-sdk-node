@@ -48,10 +48,9 @@ function prepareClone<C extends object>(
   source: object,
   cloned: C,
   prototype: object | null,
-  defaultPrototype: object,
   seen: WeakMap<object, unknown>,
 ): C {
-  if (prototype !== defaultPrototype) {
+  if (Object.getPrototypeOf(cloned) !== prototype) {
     Object.setPrototypeOf(cloned, prototype);
   }
   seen.set(source, cloned);
@@ -62,33 +61,52 @@ function finalizeClone<T>(
   source: object,
   cloned: object,
   prototype: object | null,
-  defaultPrototype: object,
   seen: WeakMap<object, unknown>,
   skipExistingOwn: boolean = false,
 ): T {
-  prepareClone(source, cloned, prototype, defaultPrototype, seen);
+  prepareClone(source, cloned, prototype, seen);
   copyOwnEnumerableProperties(source, cloned, seen, skipExistingOwn);
   return cloned as T;
 }
 
-function cloneArrayBufferView(
-  view: ArrayBufferView,
-  tag: string,
-): { cloned: ArrayBufferView; defaultPrototype: object } {
+function cloneArrayBufferView(view: ArrayBufferView, tag: string): ArrayBufferView {
   if (Buffer.isBuffer(view)) {
-    return { cloned: Buffer.from(view), defaultPrototype: Buffer.prototype };
+    return Buffer.from(view);
   }
-  const clonedBuffer = new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice().buffer;
+  const sourceBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  const clonedBuffer = sourceBytes.slice().buffer;
+  const candidateCtor = view.constructor as
+    (new (buffer: ArrayBuffer) => ArrayBufferView) | undefined;
+  if (typeof candidateCtor === 'function') {
+    try {
+      const candidate = new candidateCtor(clonedBuffer);
+      if (
+        ArrayBuffer.isView(candidate) &&
+        objectToString.call(candidate) === tag &&
+        candidate.byteLength === view.byteLength
+      ) {
+        const candidateBytes = new Uint8Array(
+          candidate.buffer,
+          candidate.byteOffset,
+          candidate.byteLength,
+        );
+        if (Buffer.compare(sourceBytes, candidateBytes) === 0) {
+          return candidate;
+        }
+      }
+    } catch {
+      // Fall back to the built-in constructor when a custom subclass constructor
+      // does not accept a single ArrayBuffer argument.
+    }
+  }
   if (tag === '[object DataView]') {
-    return { cloned: new DataView(clonedBuffer), defaultPrototype: DataView.prototype };
+    return new DataView(clonedBuffer);
   }
-  const TypedArrayCtor =
-    TYPED_ARRAY_CONSTRUCTORS[tag] ??
-    (view.constructor as new (buffer: ArrayBufferLike) => ArrayBufferView);
-  return {
-    cloned: new TypedArrayCtor(clonedBuffer),
-    defaultPrototype: TypedArrayCtor.prototype as object,
-  };
+  const BuiltInTypedArrayCtor = TYPED_ARRAY_CONSTRUCTORS[tag];
+  if (BuiltInTypedArrayCtor) {
+    return new BuiltInTypedArrayCtor(clonedBuffer);
+  }
+  return view;
 }
 
 /**
@@ -109,30 +127,18 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
   const prototype = Object.getPrototypeOf(value) as object | null;
 
   if (tag === '[object Date]') {
-    return finalizeClone(
-      value,
-      new Date(Date.prototype.getTime.call(value)),
-      prototype,
-      Date.prototype,
-      seen,
-    );
+    return finalizeClone(value, new Date(Date.prototype.getTime.call(value)), prototype, seen);
   }
 
   if (tag === '[object RegExp]') {
     const sourceRegExp = value as unknown as RegExp;
     const cloned = new RegExp(sourceRegExp.source, sourceRegExp.flags);
     cloned.lastIndex = sourceRegExp.lastIndex;
-    return finalizeClone(value, cloned, prototype, RegExp.prototype, seen);
+    return finalizeClone(value, cloned, prototype, seen);
   }
 
   if (tag === '[object Number]') {
-    return finalizeClone(
-      value,
-      new Number(Number.prototype.valueOf.call(value)),
-      prototype,
-      Number.prototype,
-      seen,
-    );
+    return finalizeClone(value, new Number(Number.prototype.valueOf.call(value)), prototype, seen);
   }
 
   if (tag === '[object Boolean]') {
@@ -140,7 +146,6 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
       value,
       new Boolean(Boolean.prototype.valueOf.call(value)),
       prototype,
-      Boolean.prototype,
       seen,
     );
   }
@@ -150,24 +155,21 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
       value,
       new String(String.prototype.valueOf.call(value)),
       prototype,
-      String.prototype,
       seen,
       true,
     );
   }
 
   if (ArrayBuffer.isView(value)) {
-    const { cloned, defaultPrototype } = cloneArrayBufferView(value, tag);
-    return finalizeClone(value, cloned, prototype, defaultPrototype, seen, true);
+    return finalizeClone(value, cloneArrayBufferView(value, tag), prototype, seen, true);
   }
 
   if (tag === '[object ArrayBuffer]') {
-    const cloned = ArrayBuffer.prototype.slice.call(value, 0);
-    return finalizeClone(value, cloned, prototype, ArrayBuffer.prototype, seen);
+    return finalizeClone(value, ArrayBuffer.prototype.slice.call(value, 0), prototype, seen);
   }
 
   if (Array.isArray(value)) {
-    const cloned = prepareClone(value, [] as unknown[], prototype, Array.prototype, seen);
+    const cloned = prepareClone(value, [] as unknown[], prototype, seen);
     for (const [index, entry] of value.entries()) {
       cloned[index] = cloneDeep(entry, seen);
     }
@@ -176,7 +178,7 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
   }
 
   if (tag === '[object Map]') {
-    const cloned = prepareClone(value, new Map<unknown, unknown>(), prototype, Map.prototype, seen);
+    const cloned = prepareClone(value, new Map<unknown, unknown>(), prototype, seen);
     for (const [key, entry] of Map.prototype.entries.call(value)) {
       cloned.set(cloneDeep(key, seen), cloneDeep(entry, seen));
     }
@@ -185,7 +187,7 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
   }
 
   if (tag === '[object Set]') {
-    const cloned = prepareClone(value, new Set<unknown>(), prototype, Set.prototype, seen);
+    const cloned = prepareClone(value, new Set<unknown>(), prototype, seen);
     for (const entry of Set.prototype.values.call(value)) {
       cloned.add(cloneDeep(entry, seen));
     }
