@@ -1,5 +1,9 @@
+import type { KnownLogLevel, LogMethod, LogProvider } from './types.js';
+
 const LOG_MSG_PREFIX = 'Rudder';
-const LOG_LEVEL_MAP = {
+
+/** @internal */
+export const LOG_LEVEL_MAP: Readonly<Record<KnownLogLevel, number>> = {
   log: 0,
   debug: 1,
   info: 2,
@@ -9,44 +13,49 @@ const LOG_LEVEL_MAP = {
 };
 
 /**
- * Service to log messages/data to output provider, default is console
+ * Service to log messages/data to output provider, default is console.
+ *
+ * @internal
  */
-class Logger {
-  constructor(minLogLevel = 4) {
+export class Logger {
+  minLogLevel: number;
+  logProvider: LogProvider;
+
+  constructor(minLogLevel: number = 4) {
     this.minLogLevel = minLogLevel;
     this.logProvider = console;
   }
 
-  log(...data) {
+  log(...data: unknown[]): void {
     this.outputLog('log', data);
   }
 
-  info(...data) {
+  info(...data: unknown[]): void {
     this.outputLog('info', data);
   }
 
-  debug(...data) {
+  debug(...data: unknown[]): void {
     this.outputLog('debug', data);
   }
 
-  warn(...data) {
+  warn(...data: unknown[]): void {
     this.outputLog('warn', data);
   }
 
-  error(...data) {
+  error(...data: unknown[]): void {
     this.outputLog('error', data);
   }
 
-  outputLog(logMethod, data) {
+  outputLog(logMethod: LogMethod, data: unknown[]): void {
     if (this.minLogLevel <= LOG_LEVEL_MAP[logMethod]) {
-      this.logProvider[logMethod.toLowerCase()](...this.formatLogData(logMethod, data));
+      this.logProvider[logMethod](...this.formatLogData(logMethod, data));
     }
   }
 
   /**
-   * Formats the console message
+   * Formats the console message.
    */
-  formatLogData(level, data) {
+  formatLogData(level: LogMethod, data: unknown[]): unknown[] {
     if (Array.isArray(data) && data.length > 0) {
       // trim whitespaces for original message
       const originalMsg = typeof data[0] === 'string' ? data[0].trim() : '';
@@ -55,7 +64,7 @@ class Logger {
       const timestamp = new Date().toISOString();
       const msg = `${timestamp} [${LOG_MSG_PREFIX}] ${level}: ${originalMsg}`;
 
-      const styledLogArgs = [msg];
+      const styledLogArgs: unknown[] = [msg];
 
       // add first it if it was not a string msg
       if (typeof data[0] !== 'string') {
@@ -71,7 +80,5 @@ class Logger {
   }
 }
 
-module.exports = {
-  Logger,
-  LOG_LEVEL_MAP,
-};
+/** @internal */
+export default Logger;

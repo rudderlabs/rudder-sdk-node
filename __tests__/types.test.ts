@@ -1,4 +1,5 @@
-import Analytics = require('../index');
+/* eslint-disable unicorn/filename-case -- `__tests__` is the test directory */
+import Analytics = require('../dist/cjs/index.js');
 
 declare const client: Analytics;
 
@@ -50,3 +51,44 @@ new Analytics('write-key', { beforeEnqueueOnError: 'retry' });
 
 // @ts-expect-error beforeEnqueue must return an event or null.
 new Analytics('write-key', { beforeEnqueue: () => 'event' });
+
+const asyncErrorHandler: Analytics.ErrorHandler = async () => {};
+new Analytics('write-key', { errorHandler: asyncErrorHandler });
+new Analytics('write-key', { errorHandler: () => {} });
+new Analytics('write-key', { errorHandler: (err) => err.message });
+new Analytics('write-key', { errorHandler: async (err) => err.message });
+
+new Analytics('write-key', {
+  axiosRetryConfig: {
+    onRetry: (_count, error) => {
+      const contentType = error.config?.headers.get('Content-Type');
+      void contentType;
+    },
+  },
+});
+
+new Analytics('write-key', {
+  beforeEnqueue(event) {
+    const key: string = this.writeKey;
+    const isEnabled: boolean = this.enable;
+    void key;
+    void isEnabled;
+    return event;
+  },
+});
+
+const writeKey: string = client.writeKey;
+const enabled: boolean = client.enable;
+void writeKey;
+void enabled;
+
+// @ts-expect-error Internal fields are not exposed in generated declarations.
+void client.queue;
+
+// @ts-expect-error Internal methods are not exposed in generated declarations.
+void client._flushBatch;
+
+// @ts-expect-error Internal types are not exported on the Analytics namespace.
+type LeakedQueueItem = Analytics.QueueItem;
+type CheckLeaked = LeakedQueueItem;
+void (undefined as unknown as CheckLeaked);

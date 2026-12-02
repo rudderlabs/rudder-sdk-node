@@ -1,30 +1,80 @@
-const assert = require('assert');
-const removeSlash = require('remove-trailing-slash');
-const axios = require('axios');
-const axiosRetry = require('axios-retry').default;
-const ms = require('ms');
-const { randomUUID: uuid } = require('crypto');
-const md5 = require('md5');
-const isString = require('lodash.isstring');
-const cloneDeep = require('lodash.clonedeep');
-const zlib = require('zlib');
-const { isDeepStrictEqual } = require('util');
-const componentType = require('component-type');
-const looselyValidate = require('./loosely-validate-event');
-const Logger = require('./Logger').Logger;
-const LOG_LEVEL_MAP = require('./Logger').LOG_LEVEL_MAP;
-const version = require('../package.json').version;
+import assert from 'assert';
+import axios from 'axios';
+import type {
+  AxiosError,
+  AxiosInstance,
+  AxiosRequestConfig,
+  AxiosResponse,
+  InternalAxiosRequestConfig,
+} from 'axios';
+import axiosRetry, { exponentialDelay, isNetworkError } from 'axios-retry';
+import type { IAxiosRetryConfig } from 'axios-retry';
+import componentType from 'component-type';
+import { randomUUID as uuid } from 'crypto';
+import cloneDeep from 'lodash.clonedeep';
+import isString from 'lodash.isstring';
+import md5 from 'md5';
+import ms from 'ms';
+import removeSlash from 'remove-trailing-slash';
+import { isDeepStrictEqual } from 'util';
+import zlib from 'zlib';
+import { loadBull } from './load-bull.js';
+import { LOG_LEVEL_MAP, Logger } from './Logger.js';
+import looselyValidate, {
+  isOversizedBeforeFlush,
+  SENT_AT_FIELD_BYTES,
+} from './loosely-validate-event/index.js';
+import type * as Types from './types.js';
+import type {
+  AliasParams,
+  AnalyticsError,
+  AnalyticsMessage,
+  AnalyticsState,
+  apiCallback,
+  apiObject,
+  BatchPayload,
+  BeforeEnqueueCallback,
+  BeforeEnqueueEvent,
+  BeforeEnqueueOnError,
+  BullJob,
+  BullQueue,
+  constructorOptions,
+  ErrorHandler,
+  EventType,
+  FlushCallback,
+  FlushData,
+  GroupParams,
+  IdentifyParams,
+  KnownLogLevel,
+  LogLevel,
+  PageParams,
+  PersistenceJobData,
+  PersistenceQueueCallback,
+  PersistenceQueueJobOptions,
+  PersistenceQueueOptions,
+  QueueItem,
+  ScreenParams,
+  SerializedPersistenceJobPayload,
+  TimerHandle,
+  TrackParams,
+} from './types.js';
+import { SDK_VERSION as version } from './version.js';
 
 const gzip = zlib.gzipSync;
-const setImmediate = global.setImmediate || process.nextTick.bind(process);
-const noop = () => {};
+const scheduleImmediate: typeof setImmediate =
+  typeof globalThis.setImmediate === 'function'
+    ? globalThis.setImmediate
+    : (((fn: (...args: unknown[]) => void, ...args: unknown[]) => {
+        process.nextTick(fn, ...args);
+      }) as unknown as typeof setImmediate);
+const noop = (): void => {};
 
 const JOB_DATA_VERSION = 3;
 
 // Bytes flush() adds to the request after an event is queued: `,"sentAt":"<ISO date>"`
 // on each event plus the comma between events, and the batch envelope around them.
 // Counted so batches are sized as they are sent.
-const BATCH_EVENT_OVERHEAD_BYTES = looselyValidate.SENT_AT_FIELD_BYTES + 1;
+const BATCH_EVENT_OVERHEAD_BYTES = SENT_AT_FIELD_BYTES + 1;
 const BATCH_ENVELOPE_BYTES = Buffer.byteLength(
   JSON.stringify({ batch: [], timestamp: new Date(0), sentAt: new Date(0) }),
 );
@@ -33,8 +83,63 @@ const BATCH_ENVELOPE_BYTES = Buffer.byteLength(
 // stops instead of retrying the re-queued events straight away.
 const BATCH_NOT_SENT = Symbol('batch not sent');
 
+type FlushBatchResult = FlushData | typeof BATCH_NOT_SENT | undefined;
+
+type MutableObject = Record<string, unknown>;
+type AxiosHeadersInstance = InstanceType<typeof axios.AxiosHeaders>;
+
+type ErrorWithTransport = {
+  message?: string;
+  code?: string;
+  config?: AxiosRequestConfig;
+  request?: unknown;
+  response?: AxiosResponse & {
+    config?: AxiosRequestConfig;
+    request?: unknown;
+  };
+};
+
+const AXIOS_HEADERS_METHODS = ['get', 'set', 'has', 'delete', 'normalize', 'toJSON'] as const;
+
+// A caller-supplied Axios client can come from another module format than this build, for
+// example an ESM client passed to the CommonJS SDK. That client has its own AxiosHeaders
+// class, so `instanceof axios.AxiosHeaders` is false for its headers. Match the class shape.
+function isAxiosHeaders(value: unknown): value is AxiosHeadersInstance {
+  if (value instanceof axios.AxiosHeaders) return true;
+  if (!value || typeof value !== 'object') return false;
+  const constructor: unknown = (value as { constructor?: unknown }).constructor;
+  if (typeof constructor !== 'function') return false;
+  const statics = constructor as unknown as Record<string, unknown>;
+  return (
+    typeof statics.from === 'function' &&
+    typeof statics.accessor === 'function' &&
+    AXIOS_HEADERS_METHODS.every(
+      (method) => typeof (value as Record<string, unknown>)[method] === 'function',
+    )
+  );
+}
+
+// Create empty headers of the same class as `source`, so a snapshot of headers from a
+// caller-supplied client keeps that client's AxiosHeaders class.
+function emptyAxiosHeadersLike(source: AxiosHeadersInstance): AxiosHeadersInstance {
+  if (!(source instanceof axios.AxiosHeaders)) {
+    try {
+      const HeadersClass = (source as { constructor: unknown })
+        .constructor as new () => AxiosHeadersInstance;
+      const headers = new HeadersClass();
+      if (isAxiosHeaders(headers)) return headers;
+    } catch {
+      // Fall back to this build's AxiosHeaders class.
+    }
+  }
+  return new axios.AxiosHeaders();
+}
+
 // Copy diagnostic data only. Live transports, streams and functions are not snapshots.
-function diagnosticSnapshot(value, seen = new WeakMap()) {
+function diagnosticSnapshot(
+  value: unknown,
+  seen: WeakMap<object, unknown> = new WeakMap(),
+): unknown {
   if (!value || typeof value !== 'object') {
     return typeof value === 'function' ? undefined : value;
   }
@@ -42,14 +147,22 @@ function diagnosticSnapshot(value, seen = new WeakMap()) {
   if (value instanceof Date) return new Date(value.getTime());
   if (seen.has(value)) return seen.get(value);
   const isArray = Array.isArray(value);
+  const isHeaders = isAxiosHeaders(value);
   if (
     !isArray &&
-    !(value instanceof axios.AxiosHeaders) &&
-    ![Object.prototype, null].includes(Object.getPrototypeOf(value))
+    !isHeaders &&
+    ![Object.prototype, null].includes(Object.getPrototypeOf(value) as object | null)
   ) {
     return undefined;
   }
-  const snapshot = isArray ? [] : {};
+  let snapshot: unknown[] | AxiosHeadersInstance | MutableObject;
+  if (isArray) {
+    snapshot = [];
+  } else if (isHeaders) {
+    snapshot = emptyAxiosHeadersLike(value);
+  } else {
+    snapshot = {};
+  }
   seen.set(value, snapshot);
   for (const [key, entry] of Object.entries(value)) {
     const copy = diagnosticSnapshot(entry, seen);
@@ -65,7 +178,26 @@ function diagnosticSnapshot(value, seen = new WeakMap()) {
   return snapshot;
 }
 
-function requestSnapshot(config) {
+function stripAuthorization(target: MutableObject | AxiosHeadersInstance): void {
+  if (isAxiosHeaders(target)) {
+    target.delete('authorization');
+  }
+  for (const [name, entry] of Object.entries(target)) {
+    if (name.toLowerCase() === 'authorization') {
+      delete (target as MutableObject)[name];
+    } else if (
+      entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      !Buffer.isBuffer(entry) &&
+      !(entry instanceof Date)
+    ) {
+      stripAuthorization(entry as MutableObject | AxiosHeadersInstance);
+    }
+  }
+}
+
+function requestSnapshot(config: unknown): InternalAxiosRequestConfig | undefined {
   if (!config || typeof config !== 'object') return undefined;
   // Omit transport fields even when a custom implementation uses plain objects.
   const omitted = new Set([
@@ -80,24 +212,44 @@ function requestSnapshot(config) {
   ]);
   const snapshot = diagnosticSnapshot(
     Object.fromEntries(Object.entries(config).filter(([key]) => !omitted.has(key))),
-  );
-  if (snapshot.headers) {
-    Object.keys(snapshot.headers)
-      .filter((name) => name.toLowerCase() === 'authorization')
-      .forEach((name) => delete snapshot.headers[name]);
+  ) as MutableObject | undefined;
+  if (!snapshot) return undefined;
+  if (
+    snapshot.headers &&
+    typeof snapshot.headers === 'object' &&
+    !Array.isArray(snapshot.headers)
+  ) {
+    let headers = snapshot.headers as MutableObject | AxiosHeadersInstance;
+    if (!isAxiosHeaders(headers)) {
+      const wrapped = new axios.AxiosHeaders();
+      for (const [key, entry] of Object.entries(headers)) {
+        Object.defineProperty(wrapped, key, {
+          value: entry,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+      headers = wrapped;
+    }
+    stripAuthorization(headers);
+    snapshot.headers = headers;
+  } else {
+    snapshot.headers = new axios.AxiosHeaders();
   }
-  return snapshot;
+  return snapshot as unknown as InternalAxiosRequestConfig;
 }
 
 /**
  * Removes the write key from an axios error in place so it is safe to log or dump,
  * keeping its class, message, code and response intact.
  */
-function redactCredentials(error) {
+function redactCredentials<T>(error: T): T {
   if (!error || typeof error !== 'object') {
     return error;
   }
-  [error, error.response].forEach((source) => {
+  const candidate = error as ErrorWithTransport;
+  [candidate, candidate.response].forEach((source) => {
     if (!source || typeof source !== 'object') {
       return;
     }
@@ -111,68 +263,131 @@ function redactCredentials(error) {
 }
 
 // Retry hooks get snapshots so redaction cannot remove credentials from the next request.
-function retryErrorSnapshot(error) {
+function retryErrorSnapshot(error: ErrorWithTransport): AxiosError {
   const config = requestSnapshot(error.config);
-  const response =
-    error.response &&
-    diagnosticSnapshot({ ...error.response, config: undefined, request: undefined });
-  if (response) response.config = config;
+  const response = error.response
+    ? (diagnosticSnapshot({
+        ...error.response,
+        config: undefined,
+        request: undefined,
+      }) as AxiosResponse | undefined)
+    : undefined;
+  if (response && config) {
+    response.config = config;
+  }
   return new axios.AxiosError(error.message, error.code, config, undefined, response);
 }
 
-function safeRetryConfig(config = {}) {
-  const safe = { ...config };
-  if (typeof config.onRetry === 'function') {
+function safeRetryConfig(config: IAxiosRetryConfig = {}): IAxiosRetryConfig {
+  const safe: IAxiosRetryConfig = { ...config };
+  const { onRetry, retryDelay, onMaxRetryTimesExceeded, validateResponse } = config;
+  if (typeof onRetry === 'function') {
     safe.onRetry = (count, error) => {
       const snapshot = retryErrorSnapshot(error);
-      return config.onRetry(count, snapshot, snapshot.config);
+      return onRetry.call(config, count, snapshot, snapshot.config as AxiosRequestConfig);
     };
   }
-  if (typeof config.retryDelay === 'function') {
-    safe.retryDelay = (count, error) => config.retryDelay(count, retryErrorSnapshot(error));
+  if (typeof retryDelay === 'function') {
+    safe.retryDelay = (count, error) => retryDelay.call(config, count, retryErrorSnapshot(error));
   }
-  if (typeof config.onMaxRetryTimesExceeded === 'function') {
+  if (typeof onMaxRetryTimesExceeded === 'function') {
     safe.onMaxRetryTimesExceeded = (error, count) =>
-      config.onMaxRetryTimesExceeded(retryErrorSnapshot(error), count);
+      onMaxRetryTimesExceeded.call(config, retryErrorSnapshot(error), count);
   }
-  if (typeof config.validateResponse === 'function') {
+  if (typeof validateResponse === 'function') {
     safe.validateResponse = (response) =>
-      config.validateResponse(retryErrorSnapshot({ config: response.config, response }).response);
+      validateResponse.call(
+        config,
+        retryErrorSnapshot({ config: response.config, response }).response as AxiosResponse,
+      );
   }
   return safe;
+}
+
+function resolveLogLevel(logLevel: LogLevel): number | undefined {
+  if (Object.prototype.hasOwnProperty.call(LOG_LEVEL_MAP, logLevel)) {
+    return LOG_LEVEL_MAP[logLevel as KnownLogLevel];
+  }
+  return undefined;
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
 }
 
 const SIZE_ERROR = 'Your message must be < 32kb.';
 const SIZE_WARNING = `${SIZE_ERROR} This is currently surfaced as a warning. Please update your code`;
 
-class Analytics {
+export class Analytics {
+  /** @internal */
+  private queue: QueueItem[];
+  /** @internal */
+  private queueBytes: number;
+  /** @internal */
+  private queueItemBytes: WeakMap<QueueItem, number>;
+  /** @internal */
+  private pQueue: BullQueue | undefined;
+  /** @internal */
+  private pQueueInitialized: boolean;
+  /** @internal */
+  private pQueueOpts: PersistenceQueueOptions | undefined;
+  /** @internal */
+  private pJobOpts: PersistenceQueueJobOptions;
+  /** @internal */
+  private pCallbacksMap: Map<string, apiCallback[]>;
+  readonly writeKey: string;
+  /** @internal */
+  private host: string;
+  /** @internal */
+  private path: string;
+  /** @internal */
+  private axiosInstance: AxiosInstance;
+  /** @internal */
+  private timeout: number | string | false;
+  /** @internal */
+  private flushAt: number;
+  /** @internal */
+  private maxQueueSize: number;
+  /** @internal */
+  private maxInternalQueueSize: number;
+  /** @internal */
+  private flushInterval: number;
+  /** @internal */
+  private flushed: boolean;
+  /** @internal */
+  private errorHandler: ErrorHandler | undefined;
+  /** @internal */
+  private flushing: Promise<FlushData | undefined> | null;
+  /** @internal */
+  private nextFlush: Promise<FlushData | undefined> | null;
+  /** @internal */
+  private logLevel: LogLevel;
+  /** @internal */
+  private gzip: boolean;
+  readonly enable!: boolean;
+  /** @internal */
+  private logger: Logger;
+  /** @internal */
+  private beforeEnqueue: BeforeEnqueueCallback | undefined;
+  /** @internal */
+  private beforeEnqueueOnError: BeforeEnqueueOnError;
+  /** @internal */
+  private timer?: TimerHandle | null;
+  /** @internal */
+  private flushTimer?: TimerHandle | null;
+  /** @internal */
+  state?: AnalyticsState;
+
   /**
    * Initialize a new `Analytics` with your RudderStack source's `writeKey` and an
    * optional dictionary of `options`.
-   *
-   * @param {String} writeKey
-   * @param {Object} [options] (optional)
-   *   @property {Number} [flushAt] (default: 20)
-   *   @property {Number} [flushInterval] (default: 10000)
-   *   @property {Number} [maxQueueSize] (default: 500 kb)
-   *   @property {Number} [maxInternalQueueSize] (default: 20000)
-   *   @property {String} [logLevel] (default: 'info')
-   *   @property {String} [dataPlaneUrl] (default: 'https://hosted.rudderlabs.com')
-   *   @property {String} [host] (default: 'https://hosted.rudderlabs.com')
-   *   @property {String} [path] (default: '/v1/batch')
-   *   @property {Boolean} [enable] (default: true)
-   *   @property {Object} [axiosConfig] (optional)
-   *   @property {Object} [axiosInstance] (default: axios.create(options.axiosConfig))
-   *   @property {Object} [axiosRetryConfig] (optional)
-   *   @property {Number} [retryCount] (default: 3)
-   *   @property {Function} [errorHandler] (optional)
-   *   @property {Boolean} [gzip] (default: true)
-   *   @property {Function} [beforeEnqueue] (optional) returns the event to send, or null to drop it
-   *   @property {String} [beforeEnqueueOnError] (default: 'send') 'send' or 'drop' the event when beforeEnqueue fails
    */
-
-  constructor(writeKey, options) {
-    const loadOptions = options || {};
+  constructor(writeKey: string, options?: constructorOptions) {
+    const loadOptions: constructorOptions = options || {};
     const {
       dataPlaneUrl,
       host,
@@ -224,7 +439,7 @@ class Analytics {
     }
     this.axiosInstance = axiosInstance;
     this.timeout = timeout || false;
-    this.flushAt = Math.max(flushAt, 1) || 20;
+    this.flushAt = flushAt !== undefined ? Math.max(flushAt, 1) || 20 : 20;
     this.maxQueueSize = maxQueueSize || 1024 * 450; // 500kb is the API limit, if we approach the limit i.e., 450kb, we'll flush
     this.maxInternalQueueSize = maxInternalQueueSize || 20000;
     this.flushInterval = flushInterval || 10000;
@@ -245,7 +460,7 @@ class Analytics {
       value: typeof enable === 'boolean' ? enable : true,
     });
 
-    this.logger = new Logger(LOG_LEVEL_MAP[this.logLevel]);
+    this.logger = new Logger(resolveLogLevel(this.logLevel));
 
     this.beforeEnqueue = beforeEnqueue || undefined;
     this.beforeEnqueueOnError = beforeEnqueueOnError || 'send';
@@ -253,7 +468,7 @@ class Analytics {
     if (retryCount !== 0) {
       axiosRetry(this.axiosInstance, {
         retries: retryCount || 3,
-        retryDelay: axiosRetry.exponentialDelay,
+        retryDelay: exponentialDelay,
         ...safeRetryConfig(axiosRetryConfig),
         // retryCondition is below optional config to ensure it does not get overridden
         retryCondition: this._isErrorRetryable.bind(this),
@@ -261,10 +476,11 @@ class Analytics {
     }
   }
 
-  _deserializeJobData(job) {
+  /** @internal */
+  private _deserializeJobData(job: BullJob): PersistenceJobData | undefined {
     try {
-      if (job.data?.version === JOB_DATA_VERSION) {
-        return JSON.parse(job.data.eventData);
+      if (job.data?.version === JOB_DATA_VERSION && typeof job.data.eventData === 'string') {
+        return JSON.parse(job.data.eventData) as PersistenceJobData;
       }
 
       this.logger.error(
@@ -277,18 +493,22 @@ class Analytics {
     return undefined;
   }
 
-  addPersistentQueueProcessor() {
+  /** @internal */
+  private addPersistentQueueProcessor(): void {
     const _isErrorRetryable = this._isErrorRetryable.bind(this);
-    const rdone = (callbacks, err) => {
+    const rdone = (callbacks: apiCallback[], err?: AnalyticsError): void => {
       callbacks.forEach((callback_) => {
         callback_(err);
       });
     };
 
     const payloadQueue = this.pQueue;
+    if (!payloadQueue) {
+      return;
+    }
     const jobOpts = this.pJobOpts;
 
-    this.pQueue.on('failed', (job, error) => {
+    payloadQueue.on('failed', (job, error) => {
       const jobData = this._deserializeJobData(job);
       if (jobData) {
         this.logger.error(`job : ${jobData.description} ${error}`);
@@ -296,22 +516,22 @@ class Analytics {
     });
 
     // tapping on queue events
-    this.pQueue.on('completed', (job, result) => {
+    payloadQueue.on('completed', (job, result) => {
       const jobData = this._deserializeJobData(job);
       if (jobData) {
-        result = result || 'completed';
-        this.logger.debug(`job : ${jobData.description} ${result}`);
+        const displayResult = result || 'completed';
+        this.logger.debug(`job : ${jobData.description} ${displayResult}`);
       }
     });
 
-    this.pQueue.on('stalled', (job) => {
+    payloadQueue.on('stalled', (job) => {
       const jobData = this._deserializeJobData(job);
       if (jobData) {
         this.logger.warn(`job : ${jobData.description} is stalled...`);
       }
     });
 
-    this.pQueue.process((job, done) => {
+    payloadQueue.process((job, done) => {
       // job failed for maxAttempts or more times, push to failed queue
       // starting with attempt = 0
       const maxAttempts = jobOpts.maxAttempts || 10;
@@ -346,15 +566,14 @@ class Analytics {
       } else {
         // process the job after exponential delay, if it's the 0th attempt, setTimeout will fire immediately
         // max delay is 30 sec, it is mostly in sync with a bull queue job max lock time
-        const self = this;
         setTimeout(
-          (axiosInstance, host, path, gzipOption) => {
+          (axiosInstance: AxiosInstance, host: string, path: string, gzipOption: boolean) => {
             const req = jobData.request;
             req.data.sentAt = new Date();
 
             // Prepare request payload without mutating original data
-            let requestData = req.data;
-            const requestHeaders = { ...req.headers };
+            let requestData: FlushData = req.data;
+            const requestHeaders: Record<string, string> = { ...req.headers };
 
             if (gzipOption) {
               requestData = gzip(JSON.stringify(req.data));
@@ -363,22 +582,30 @@ class Analytics {
 
             // if request succeeded, mark the job done and move to completed
             axiosInstance
-              .post(`${host}${path}`, requestData, { ...req, headers: requestHeaders })
-              // eslint-disable-next-line no-unused-vars
-              .then((response) => {
+              .post(`${host}${path}`, requestData, {
+                ...req,
+                auth: req.auth
+                  ? {
+                      username: req.auth.username,
+                      password: req.auth.password ?? '',
+                    }
+                  : undefined,
+                headers: requestHeaders,
+              })
+              .then(() => {
                 // Clean up callbacks after successful processing
-                self.pCallbacksMap.delete(jobData.jobId);
+                this.pCallbacksMap.delete(jobData.jobId);
                 rdone(callbacks);
                 done();
               })
-              .catch((err) => {
+              .catch((err: AxiosError) => {
                 // check if request is retryable
                 const isRetryable = _isErrorRetryable(err);
-                self.logger.debug(`Request is ${isRetryable ? '' : 'not'} to be retried`);
+                this.logger.debug(`Request is ${isRetryable ? '' : 'not'} to be retried`);
                 if (isRetryable) {
                   const { attempts, description, jobId } = jobData;
                   jobData.attempts = attempts + 1;
-                  self.logger.debug(`Request retry attempt ${attempts}`);
+                  this.logger.debug(`Request retry attempt ${attempts}`);
                   // increment attempt
                   // add a new job to queue in lifo
                   // Callbacks remain in map for retry (same jobId)
@@ -386,22 +613,21 @@ class Analytics {
                   // if add to redis queue gives exception, not catching it
                   // in case of redis queue error, mark the job as failed ? i.e add the catch block in below promise ?
                   payloadQueue
-                    .add(self._getDataForPersistenceQueue(jobData), { lifo: true })
-                    // eslint-disable-next-line no-unused-vars
-                    .then((pushedJob) => {
+                    .add(this._getDataForPersistenceQueue(jobData), { lifo: true })
+                    .then(() => {
                       done(null, `job : ${description} failed for attempt ${attempts} ${err}`);
                     })
-                    .catch((error) => {
-                      self.logger.error(`failed to requeue job ${description}`);
+                    .catch((error: AnalyticsError) => {
+                      this.logger.error(`failed to requeue job ${description}`);
                       // Clean up callbacks after requeue failure
-                      self.pCallbacksMap.delete(jobId);
+                      this.pCallbacksMap.delete(jobId);
                       rdone(callbacks, error);
                       done(error);
                     });
                 } else {
                   // if not retryable, mark the job failed and to failed queue for user to retry later
                   // Clean up callbacks after non-retryable failure
-                  self.pCallbacksMap.delete(jobData.jobId);
+                  this.pCallbacksMap.delete(jobData.jobId);
                   redactCredentials(err);
                   rdone(callbacks, err);
                   done(err);
@@ -419,70 +645,45 @@ class Analytics {
   }
 
   /**
-   *
-   * @param {Object} queueOpts
-   * @param {String=} queueOpts.queueName
-   * @param {String=} queueOpts.prefix
-   * @param {Boolean=} queueOpts.isMultiProcessor
-   * @param {Object} queueOpts.redisOpts
-   * @param {Number=} queueOpts.redisOpts.port
-   * @param {String=} queueOpts.redisOpts.host
-   * @param {Number=} queueOpts.redisOpts.db
-   * @param {String=} queueOpts.redisOpts.password
-   * @param {Object=} queueOpts.jobOpts
-   * @param {Number} queueOpts.jobOpts.maxAttempts
-   * {
-   *    queueName: string = rudderEventsQueue,
-   *    prefix: string = rudder
-   *    isMultiProcessor: booloean = false
-   *    redisOpts: {
-   *      port?: number = 6379;
-   *      host?: string = localhost;
-   *      db?: number = 0;
-   *      password?: string;
-   *    },
-   *    jobOpts: {
-   *      maxAttempts: number = 10
-   *    }
-   * }
-   * @param {*} callback
-   *  All error paths from redis and queue will give exception, so they are non-retryable from SDK perspective
-   *  The queue may not function for unhandled promise rejections
-   *  this error callback is called when the SDK wants the user to retry
+   * Initialize Redis-backed persistence queue using the optional `bull` dependency.
    */
-  createPersistenceQueue(queueOpts, callback) {
+  createPersistenceQueue(
+    queueOpts: PersistenceQueueOptions,
+    callback: PersistenceQueueCallback,
+  ): void {
     if (this.pQueueInitialized) {
       this.logger.debug('a persistent queue is already initialized, skipping...');
       return;
     }
 
-    const Queue = require('bull');
+    const Queue = loadBull();
 
-    this.pQueueOpts = queueOpts || {};
+    this.pQueueOpts = queueOpts || ({} as PersistenceQueueOptions);
     this.pQueueOpts.isMultiProcessor = this.pQueueOpts.isMultiProcessor || false;
     if (!this.pQueueOpts.redisOpts) {
       throw new Error('redis connection parameters not present. Cannot make a persistent queue');
     }
     this.pJobOpts = this.pQueueOpts.jobOpts || {};
-    this.pQueue = new Queue(this.pQueueOpts.queueName || 'rudderEventsQueue', {
+    const queue = new Queue(this.pQueueOpts.queueName || 'rudderEventsQueue', {
       redis: this.pQueueOpts.redisOpts,
       prefix: this.pQueueOpts.prefix ? `{${this.pQueueOpts.prefix}}` : '{rudder}',
     });
+    this.pQueue = queue;
 
     this.logger.debug(`isMultiProcessor: ${this.pQueueOpts.isMultiProcessor}`);
 
-    this.pQueue
+    queue
       .isReady()
       .then(() => {
         // at startup get active job, remove it, then add it in front of queue to retried first
         // then add the queue processor
         // if queue is isMultiProcessor, skip the above and add the queue processor
-        if (this.pQueueOpts.isMultiProcessor) {
+        if (this.pQueueOpts?.isMultiProcessor) {
           this.addPersistentQueueProcessor();
           this.pQueueInitialized = true;
           callback();
         } else {
-          this.pQueue
+          queue
             .getActive()
             .then((jobs) => {
               this.logger.debug('success getting active jobs');
@@ -520,44 +721,51 @@ class Analytics {
 
                       jobData.attempts = 0;
                       // Note: callbacks will be empty for requeued jobs after restart
-                      this.pQueue
+                      queue
                         .add(this._getDataForPersistenceQueue(jobData), { lifo: true })
-                        // eslint-disable-next-line no-unused-vars
-                        .then((removedJob) => {
+                        .then(() => {
                           this.logger.debug('success adding removed job back to queue');
                           this.addPersistentQueueProcessor();
                           this.logger.debug('success adding process');
                           this.pQueueInitialized = true;
                           callback();
+                        })
+                        .catch((error: Error) => {
+                          this.logger.error('failed to add removed job back to queue');
+                          callback(error);
                         });
                     })
-                    .catch((error) => {
+                    .catch((error: Error) => {
                       this.logger.error('failed to remove active job');
                       callback(error);
                     });
                 });
               }
             })
-            .catch((error) => {
+            .catch((error: Error) => {
               this.logger.error('failed getting active jobs');
               callback(error);
             });
         }
       })
-      .catch((error) => {
+      .catch((error: Error) => {
         this.logger.error('queue not ready');
         callback(error);
       });
   }
 
-  _getDataForPersistenceQueue(jobData) {
+  /** @internal */
+  private _getDataForPersistenceQueue(
+    jobData: PersistenceJobData,
+  ): SerializedPersistenceJobPayload {
     return {
       version: JOB_DATA_VERSION,
       eventData: JSON.stringify(jobData),
     };
   }
 
-  _validate(message, type, afterHook = false) {
+  /** @internal */
+  private _validate(message: unknown, type?: string, afterHook: boolean = false): void {
     // With a hook, its result is validated instead (see _beforeEnqueue())
     if (this.beforeEnqueue && !afterHook) {
       return;
@@ -565,13 +773,14 @@ class Analytics {
     this._validateMessage(message, type, afterHook);
   }
 
-  _validateMessage(message, type, afterHook = false) {
+  /** @internal */
+  private _validateMessage(message: unknown, type?: string, afterHook: boolean = false): void {
     try {
       looselyValidate(message, type);
     } catch (e) {
-      if (e.message === SIZE_ERROR) {
+      if (e instanceof Error && e.message === SIZE_ERROR) {
         // Only events already oversized before flush can use the legacy validation shortcut.
-        if (afterHook || !looselyValidate.isOversizedBeforeFlush(message)) {
+        if (afterHook || !isOversizedBeforeFlush(message)) {
           looselyValidate(message, type, { skipSize: true });
         }
         this.logger.info(SIZE_WARNING, message);
@@ -583,19 +792,8 @@ class Analytics {
 
   /**
    * Send an identify `message`.
-   *
-   * @param {Object} message
-   * @param {String=} message.userId (optional)
-   * @param {String=} message.anonymousId (optional)
-   * @param {Object=} message.context (optional)
-   * @param {Object=} message.traits (optional)
-   * @param {Object=} message.integrations (optional)
-   * @param {Date=} message.timestamp (optional)
-   * @param {Function=} callback (optional)
-   * @return {Analytics}
    */
-
-  identify(message, callback) {
+  identify(message: IdentifyParams, callback?: apiCallback): this {
     this._validate(message, 'identify');
     this.enqueue('identify', message, callback);
     return this;
@@ -603,20 +801,8 @@ class Analytics {
 
   /**
    * Send a group `message`.
-   *
-   * @param {Object} message
-   * @param {String} message.groupId
-   * @param {String=} message.userId (optional)
-   * @param {String=} message.anonymousId (optional)
-   * @param {Object=} message.context (optional)
-   * @param {Object=} message.traits (optional)
-   * @param {Object=} message.integrations (optional)
-   * @param {Date=} message.timestamp (optional)
-   * @param {Function=} callback (optional)
-   * @return {Analytics}
    */
-
-  group(message, callback) {
+  group(message: GroupParams, callback?: apiCallback): this {
     this._validate(message, 'group');
     this.enqueue('group', message, callback);
     return this;
@@ -624,20 +810,8 @@ class Analytics {
 
   /**
    * Send a track `message`.
-   *
-   * @param {Object} message
-   * @param {String} message.event
-   * @param {String=} message.userId (optional)
-   * @param {String=} message.anonymousId (optional)
-   * @param {Object=} message.context (optional)
-   * @param {Object=} message.properties (optional)
-   * @param {Object=} message.integrations (optional)
-   * @param {Date=} message.timestamp (optional)
-   * @param {Function=} callback (optional)
-   * @return {Analytics}
    */
-
-  track(message, callback) {
+  track(message: TrackParams, callback?: apiCallback): this {
     this._validate(message, 'track');
     this.enqueue('track', message, callback);
     return this;
@@ -645,21 +819,8 @@ class Analytics {
 
   /**
    * Send a page `message`.
-   *
-   * @param {Object} message
-   * @param {String=} message.name (optional)
-   * @param {String=} message.category (optional)
-   * @param {String=} message.userId (optional)
-   * @param {String=} message.anonymousId (optional)
-   * @param {Object=} message.context (optional)
-   * @param {Object=} message.properties (optional)
-   * @param {Object=} message.integrations (optional)
-   * @param {Date=} message.timestamp (optional)
-   * @param {Function=} callback (optional)
-   * @return {Analytics}
    */
-
-  page(message, callback) {
+  page(message: PageParams, callback?: apiCallback): this {
     this._validate(message, 'page');
     this.enqueue('page', message, callback);
     return this;
@@ -667,13 +828,8 @@ class Analytics {
 
   /**
    * Send a screen `message`.
-   *
-   * @param {Object} message
-   * @param {Function} [callback] (optional)
-   * @return {Analytics}
    */
-
-  screen(message, callback) {
+  screen(message: ScreenParams, callback?: apiCallback): this {
     this._validate(message, 'screen');
     this.enqueue('screen', message, callback);
     return this;
@@ -681,20 +837,8 @@ class Analytics {
 
   /**
    * Send an alias `message`.
-   *
-   * @param {Object} message
-   * @param {String} message.previousId
-   * @param {String=} message.userId (optional)
-   * @param {String=} message.anonymousId (optional)
-   * @param {Object=} message.context (optional)
-   * @param {Object=} message.properties (optional)
-   * @param {Object=} message.integrations (optional)
-   * @param {Date=} message.timestamp (optional)
-   * @param {Function=} callback (optional)
-   * @return {Analytics}
    */
-
-  alias(message, callback) {
+  alias(message: AliasParams, callback?: apiCallback): this {
     this._validate(message, 'alias');
     this.enqueue('alias', message, callback);
     return this;
@@ -704,44 +848,41 @@ class Analytics {
    * Add a `message` of type `type` to the queue and
    * check whether it should be flushed.
    *
-   * @param {String} type
-   * @param {Object} message
-   * @param {Function} [callback] (optional)
-   * @api private
+   * @internal
    */
-
-  enqueue(type, message, callback) {
+  private enqueue(type: EventType, message: AnalyticsMessage, callback?: apiCallback): void {
     if (this.queue.length >= this.maxInternalQueueSize) {
       const error = new Error(
         `not adding events for processing as queue size ${this.queue.length} >= than max configuration ${this.maxInternalQueueSize}`,
       );
       this.logger.error(error.message);
       if (typeof callback === 'function') {
-        setImmediate(callback, error);
+        scheduleImmediate(callback, error);
       }
       return;
     }
     // Clone the incoming message object
     // before altering the data
-    let lMessage = cloneDeep(message);
-    callback = callback || noop;
+    const clonedMessage = cloneDeep(message) as MutableObject;
+    const eventCallback = callback || noop;
 
     if (!this.enable) {
-      return setImmediate(callback);
+      scheduleImmediate(eventCallback);
+      return;
     }
 
-    if (type === 'identify' && lMessage.traits) {
-      if (!lMessage.context) {
-        lMessage.context = {};
+    if (type === 'identify' && clonedMessage.traits) {
+      if (!clonedMessage.context || typeof clonedMessage.context !== 'object') {
+        clonedMessage.context = {};
       }
-      lMessage.context.traits = lMessage.traits;
+      (clonedMessage.context as MutableObject).traits = clonedMessage.traits;
     }
 
-    lMessage = { ...lMessage };
+    const lMessage: MutableObject = { ...clonedMessage };
     lMessage.type = type;
 
     lMessage.context = {
-      ...lMessage.context,
+      ...(lMessage.context as apiObject | undefined),
       library: {
         name: 'analytics-node',
         version,
@@ -752,7 +893,7 @@ class Analytics {
 
     lMessage._metadata = {
       nodeVersion: process.versions.node,
-      ...lMessage._metadata,
+      ...(lMessage._metadata as apiObject | undefined),
     };
 
     if (!lMessage.originalTimestamp) {
@@ -774,15 +915,17 @@ class Analytics {
       lMessage.userId = JSON.stringify(lMessage.userId);
     }
 
+    let queuedMessage: BeforeEnqueueEvent | null = lMessage as BeforeEnqueueEvent;
+
     if (this.beforeEnqueue) {
-      lMessage = this._beforeEnqueue(type, lMessage, message);
-      if (lMessage === null) {
-        setImmediate(callback);
+      queuedMessage = this._beforeEnqueue(type, queuedMessage, message);
+      if (queuedMessage === null) {
+        scheduleImmediate(eventCallback);
         return;
       }
     }
 
-    const item = { message: lMessage, callback };
+    const item: QueueItem = { message: queuedMessage, callback: eventCallback };
     const itemBytes = this._measureItemBytes(item);
     this.queue.push(item);
     this.queueItemBytes.set(item, itemBytes);
@@ -790,7 +933,7 @@ class Analytics {
 
     if (!this.flushed) {
       this.flushed = true;
-      this.flush();
+      void this.flush();
       return;
     }
 
@@ -798,7 +941,7 @@ class Analytics {
       // A drain already queued to follow the one in flight will send this event too.
       if (!this.nextFlush) {
         this.logger.debug('flushAt reached, trying flush...');
-        this.flush();
+        void this.flush();
       }
       return;
     }
@@ -810,20 +953,22 @@ class Analytics {
    * Run `beforeEnqueue` on a copy of the enriched `message`. Returns the event to queue, or
    * null to drop it. Hook errors follow `beforeEnqueueOnError` and never leave the SDK.
    *
-   * @param {String} type
-   * @param {Object} message
-   * @param {Object} rawMessage
-   * @api private
+   * @internal
    */
-  _beforeEnqueue(type, message, rawMessage) {
-    let event;
+  private _beforeEnqueue(
+    type: EventType,
+    message: BeforeEnqueueEvent,
+    rawMessage: AnalyticsMessage,
+  ): BeforeEnqueueEvent | null {
+    let event: BeforeEnqueueEvent | null;
     try {
-      event = this.beforeEnqueue(cloneDeep(message));
+      const hook = this.beforeEnqueue as BeforeEnqueueCallback;
+      event = hook.call(this, cloneDeep(message));
       if (event === null) {
         this.logger.debug(`beforeEnqueue dropped ${type} event ${message.messageId}`);
         return null;
       }
-      if (typeof event?.then === 'function') {
+      if (isPromiseLike(event)) {
         event.then(noop, noop); // A rejected async hook must not crash the process
         throw new Error('beforeEnqueue must be synchronous; it returned a Promise.');
       }
@@ -862,9 +1007,9 @@ class Analytics {
   /**
    * Whether the queue holds a full batch, by event count or by bytes.
    *
-   * @api private
+   * @internal
    */
-  _isBatchReady() {
+  private _isBatchReady(): boolean {
     return (
       this.queue.length >= this.flushAt ||
       BATCH_ENVELOPE_BYTES + this.queueBytes >= this.maxQueueSize
@@ -875,10 +1020,9 @@ class Analytics {
    * UTF-8 bytes a queue item adds to the request body, including the `sentAt` that
    * flush() sets on it.
    *
-   * @param {Object} item
-   * @api private
+   * @internal
    */
-  _measureItemBytes(item) {
+  private _measureItemBytes(item: QueueItem): number {
     const json = JSON.stringify(item.message);
     // undefined is serialized as null inside the batch array
     const bytes = Buffer.byteLength(json ?? 'null', 'utf8');
@@ -889,10 +1033,9 @@ class Analytics {
    * Size of a queue item as measured on enqueue(). Items pushed onto `this.queue`
    * directly were never measured, so they are measured here.
    *
-   * @param {Object} item
-   * @api private
+   * @internal
    */
-  _itemBytes(item) {
+  private _itemBytes(item: QueueItem): number {
     const bytes = this.queueItemBytes.get(item);
     return bytes === undefined ? this._measureItemBytes(item) : bytes;
   }
@@ -902,9 +1045,9 @@ class Analytics {
    * no more than `maxQueueSize` bytes. The first item is always taken, so an item
    * larger than `maxQueueSize` is still sent, on its own.
    *
-   * @api private
+   * @internal
    */
-  _takeBatch() {
+  private _takeBatch(): QueueItem[] {
     let count = 0;
     let batchBytes = 0;
     while (count < this.flushAt && count < this.queue.length) {
@@ -919,10 +1062,13 @@ class Analytics {
     return this.queue.splice(0, count);
   }
 
-  setupFlushTimer() {
+  /** @internal */
+  private setupFlushTimer(): void {
     if (this.flushInterval && !this.flushTimer) {
       this.logger.debug('no existing flush timer, creating new one');
-      this.flushTimer = setTimeout(() => this._flushFromTimer(), this.flushInterval);
+      this.flushTimer = setTimeout(() => {
+        void this._flushFromTimer();
+      }, this.flushInterval);
     }
   }
 
@@ -931,9 +1077,9 @@ class Analytics {
    * its events' callbacks (and errorHandler) and logged, so its rejection is consumed
    * here instead of becoming an unhandled rejection.
    *
-   * @api private
+   * @internal
    */
-  async _flushFromTimer() {
+  private async _flushFromTimer(): Promise<void> {
     try {
       await this.flush();
     } catch (err) {
@@ -947,41 +1093,38 @@ class Analytics {
    * left to the next flush, so it settles even while events keep arriving. A failed
    * batch is reported to its events' callbacks (and errorHandler), not to flush(), which
    * carries on with the rest and does not reject.
-   *
-   * @param {Function} [callback] (optional) called once, with the last batch sent
    */
-
-  async flush(callback) {
+  async flush(callback?: FlushCallback): Promise<FlushData | undefined> {
     // check if earlier flush was pushed to queue
     this.logger.debug('in flush');
     this.state = 'running';
-    callback = callback || noop;
+    const flushCallback = callback || noop;
 
     if (!this.enable) {
-      setImmediate(callback);
-      return Promise.resolve();
+      scheduleImmediate(flushCallback);
+      return Promise.resolve(undefined);
     }
 
     if (this.timer) {
       this.logger.debug('cancelling existing timer...');
-      clearTimeout(this.timer);
+      clearTimeout(this.timer as ReturnType<typeof setTimeout>);
       this.timer = null;
     }
 
     if (this.flushTimer) {
       this.logger.debug('cancelling existing flushTimer...');
-      clearTimeout(this.flushTimer);
+      clearTimeout(this.flushTimer as ReturnType<typeof setTimeout>);
       this.flushTimer = null;
     }
 
     if (this.queue.length === 0 && !this.flushing && !this.nextFlush) {
       this.logger.debug('queue is empty, nothing to flush');
-      setImmediate(callback);
-      return Promise.resolve();
+      scheduleImmediate(flushCallback);
+      return Promise.resolve(undefined);
     }
 
     const data = await this._scheduleDrain();
-    setImmediate(() => callback(undefined, data));
+    scheduleImmediate(() => flushCallback(undefined, data));
     return data;
   }
 
@@ -990,9 +1133,9 @@ class Analytics {
    * drain share the next one, which starts once it settles and sends everything queued
    * by then, so any number of them costs one extra drain.
    *
-   * @api private
+   * @internal
    */
-  _scheduleDrain() {
+  private _scheduleDrain(): Promise<FlushData | undefined> {
     if (this.nextFlush) {
       return this.nextFlush;
     }
@@ -1009,14 +1152,14 @@ class Analytics {
   /**
    * Start a drain and track it as the one in flight until it settles.
    *
-   * @api private
+   * @internal
    */
-  _startDrain() {
+  private _startDrain(): Promise<FlushData | undefined> {
     // Reserve the slot first: _drain() reaches post() synchronously, and a request hook
     // calling flush() from there must see a drain in flight.
-    let settle;
+    let settle!: (value: PromiseLike<FlushData | undefined> | FlushData | undefined) => void;
     // eslint-disable-next-line compat/compat
-    this.flushing = new Promise((resolve) => {
+    this.flushing = new Promise<FlushData | undefined>((resolve) => {
       settle = resolve;
     });
     const drain = this._drain().finally(() => {
@@ -1035,14 +1178,14 @@ class Analytics {
    * to the next drain, so it settles even while events keep arriving. Resolves with the
    * last batch sent.
    *
-   * @api private
+   * @internal
    */
-  async _drain() {
+  private async _drain(): Promise<FlushData | undefined> {
     const lastQueued = this.queue[this.queue.length - 1];
-    let data;
+    let data: FlushData | undefined;
     while (this.queue.includes(lastQueued)) {
       const head = this.queue[0];
-      let sent;
+      let sent: FlushBatchResult;
       try {
         sent = await this._flushBatch();
       } catch (err) {
@@ -1066,9 +1209,9 @@ class Analytics {
    * Send the next batch. Resolves with the batch sent, or BATCH_NOT_SENT if the
    * persistent queue rejected it.
    *
-   * @api private
+   * @internal
    */
-  async _flushBatch() {
+  private async _flushBatch(): Promise<FlushBatchResult> {
     if (this.pQueue && !this.pQueueInitialized) {
       // Keep the events queued, rather than drop them, until the persistent queue is ready.
       this.logger.error('persistent queue not ready');
@@ -1082,20 +1225,21 @@ class Analytics {
     const callbacks = items.map((item) => item.callback);
     const messages = items.map((item) => {
       // if someone mangles directly with queue
-      if (typeof item.message === 'object') {
+      if (typeof item.message === 'object' && item.message !== null) {
         item.message.sentAt = new Date();
       }
       return item.message;
     });
 
-    let data = {
+    const batchPayload: BatchPayload = {
       batch: messages,
       timestamp: new Date(),
       sentAt: new Date(),
     };
+    let data: FlushData = batchPayload;
 
-    const done = (err) => {
-      setImmediate(() => {
+    const done = (err?: AnalyticsError): void => {
+      scheduleImmediate(() => {
         callbacks.forEach((eventCallback) => eventCallback(err, data));
       });
     };
@@ -1104,8 +1248,8 @@ class Analytics {
     // the User-Agent header (see https://fetch.spec.whatwg.org/#terminology-headers
     // and https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/setRequestHeader),
     // but browsers such as Chrome and Safari have not caught up.
-    const headers = {};
-    if (typeof window === 'undefined') {
+    const headers: Record<string, string> = {};
+    if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
       headers['user-agent'] = `analytics-node/${version}`;
     }
 
@@ -1116,9 +1260,14 @@ class Analytics {
       headers['Content-Encoding'] = 'gzip';
     }
 
-    const req = {
+    const req: {
+      auth: { username: string; password: string };
+      headers: Record<string, string>;
+      timeout?: number;
+    } = {
       auth: {
         username: this.writeKey,
+        password: '',
       },
       headers,
     };
@@ -1130,10 +1279,10 @@ class Analytics {
     if (this.pQueue && this.pQueueInitialized) {
       const request = {
         ...req,
-        data,
+        data: batchPayload,
       };
       const jobId = uuid();
-      const eventData = {
+      const eventData: PersistenceJobData = {
         jobId,
         description: `node-${md5(JSON.stringify(request))}-${jobId}`,
         request,
@@ -1142,37 +1291,47 @@ class Analytics {
       // Store callbacks in memory map (v3.0.0 security fix - no more serialize-javascript)
       this.pCallbacksMap.set(jobId, callbacks);
 
-      return (
-        this.pQueue
-          .add(this._getDataForPersistenceQueue(eventData))
-          // eslint-disable-next-line no-unused-vars
-          .then((pushedJob) => {
-            this.logger.debug('pushed job to queue');
-            // flush() may push several batches in a row; keep a single retry timer
-            clearTimeout(this.timer);
-            this.timer = setTimeout(() => this._flushFromTimer(), this.flushInterval);
-            this.state = 'idle';
-            return data;
-          })
-          .catch((error) => {
-            clearTimeout(this.timer);
-            this.timer = setTimeout(() => this._flushFromTimer(), this.flushInterval);
-            this.queue.unshift(...items);
-            this.queueBytes += items.reduce((acc, item) => acc + this._itemBytes(item), 0);
-            this.state = 'idle';
-            // Clean up callbacks if push to queue failed
-            this.pCallbacksMap.delete(jobId);
-            this.logger.error(
-              `failed to push to redis queue, in-memory queue size: ${this.queue.length}: ${error}`,
-            );
-            // The items are back in the queue for the retry above; report the error
-            // instead of rejecting, so flush() stops here rather than retrying at once.
-            if (typeof this.errorHandler === 'function') {
-              this.errorHandler(error);
+      return this.pQueue
+        .add(this._getDataForPersistenceQueue(eventData))
+        .then(() => {
+          this.logger.debug('pushed job to queue');
+          // flush() may push several batches in a row; keep a single retry timer
+          if (this.timer) {
+            clearTimeout(this.timer as ReturnType<typeof setTimeout>);
+          }
+          this.timer = setTimeout(() => {
+            void this._flushFromTimer();
+          }, this.flushInterval);
+          this.state = 'idle';
+          return data;
+        })
+        .catch((error: AnalyticsError): FlushBatchResult => {
+          if (this.timer) {
+            clearTimeout(this.timer as ReturnType<typeof setTimeout>);
+          }
+          this.timer = setTimeout(() => {
+            void this._flushFromTimer();
+          }, this.flushInterval);
+          this.queue.unshift(...items);
+          this.queueBytes += items.reduce((acc, item) => acc + this._itemBytes(item), 0);
+          this.state = 'idle';
+          // Clean up callbacks if push to queue failed
+          this.pCallbacksMap.delete(jobId);
+          this.logger.error(
+            `failed to push to redis queue, in-memory queue size: ${this.queue.length}: ${error}`,
+          );
+          // The items are back in the queue for the retry above; report the error
+          // instead of rejecting, so flush() stops here rather than retrying at once.
+          if (typeof this.errorHandler === 'function') {
+            const result = this.errorHandler(error);
+            if (isPromiseLike(result)) {
+              Promise.resolve(result).catch((handlerError: unknown) => {
+                this.logger.debug(`errorHandler failed: ${handlerError}`);
+              });
             }
-            return BATCH_NOT_SENT;
-          })
-      );
+          }
+          return BATCH_NOT_SENT;
+        });
     }
     if (!this.pQueue) {
       return this.axiosInstance
@@ -1181,26 +1340,27 @@ class Analytics {
           done();
           return Promise.resolve(data);
         })
-        .catch((err) => {
+        .catch(async (err: AxiosError): Promise<FlushBatchResult> => {
           redactCredentials(err);
           this.logger.error(`Error: ${err.response ? err.response.statusText : err.code}`);
           const isDuringTestExecution =
-            err &&
-            err.response &&
-            err.response.status === 404 &&
-            process.env.AVA_MODE_ON &&
+            Boolean(err) &&
+            Boolean(err.response) &&
+            err.response?.status === 404 &&
+            Boolean(process.env.AVA_MODE_ON) &&
             this.path === '/v1/batch' &&
             !this.timeout;
 
           if (typeof this.errorHandler === 'function') {
             done(isDuringTestExecution ? undefined : err);
-            return this.errorHandler(err);
+            await this.errorHandler(err);
+            return undefined;
           }
 
           // Retry invalid write key while during unit test run. Server responds with 404 status for invalid key
           if (isDuringTestExecution) {
             done();
-            return;
+            return undefined;
           }
 
           if (err.response) {
@@ -1213,9 +1373,11 @@ class Analytics {
           throw err;
         });
     }
+    return undefined;
   }
 
-  _isErrorRetryable(error) {
+  /** @internal */
+  private _isErrorRetryable(error: AxiosError): boolean {
     if (error.response) {
       this.logger.error(
         `Response error status: ${error.response.status}\nResponse error code: ${error.code}`,
@@ -1225,7 +1387,7 @@ class Analytics {
     }
 
     // Retry Network Errors.
-    if (axiosRetry.isNetworkError(error)) {
+    if (isNetworkError(error)) {
       return true;
     }
 
@@ -1244,4 +1406,35 @@ class Analytics {
   }
 }
 
-module.exports = Analytics;
+// Preserve namespace-scoped types (e.g. `Analytics.BeforeEnqueueCallback`) for backwards compatibility.
+export namespace Analytics {
+  export type apiObject = Types.apiObject;
+  export type integrationOptions = Types.integrationOptions;
+  export type constructorOptions = Types.constructorOptions;
+  export type apiCallback = Types.apiCallback;
+  export type FlushCallback = Types.FlushCallback;
+  export type FlushData = Types.FlushData;
+  export type BatchPayload = Types.BatchPayload;
+  export type AnalyticsError = Types.AnalyticsError;
+  export type ErrorHandler = Types.ErrorHandler;
+  export type BeforeEnqueueEvent = Types.BeforeEnqueueEvent;
+  export type BeforeEnqueueCallback = Types.BeforeEnqueueCallback;
+  export type BeforeEnqueueOnError = Types.BeforeEnqueueOnError;
+  export type IdentityOptions = Types.IdentityOptions;
+  export type IdentifyParams = Types.IdentifyParams;
+  export type PageParams = Types.PageParams;
+  export type TrackParams = Types.TrackParams;
+  export type GroupParams = Types.GroupParams;
+  export type ScreenParams = Types.ScreenParams;
+  export type AliasParams = Types.AliasParams;
+  export type AnalyticsMessage = Types.AnalyticsMessage;
+  export type EventType = Types.EventType;
+  export type PersistenceQueueOptions = Types.PersistenceQueueOptions;
+  export type PersistenceQueueRedisOptions = Types.PersistenceQueueRedisOptions;
+  export type PersistenceQueueJobOptions = Types.PersistenceQueueJobOptions;
+  export type PersistenceQueueCallback = Types.PersistenceQueueCallback;
+  export type LogLevel = Types.LogLevel;
+  export type KnownLogLevel = Types.KnownLogLevel;
+}
+
+export default Analytics;

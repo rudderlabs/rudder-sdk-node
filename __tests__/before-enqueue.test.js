@@ -3,7 +3,7 @@ const { default: test } = require('ava');
 const { spy, stub, useFakeTimers } = require('sinon');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { spawnSync } = require('node:child_process');
-const Analytics = require('../src');
+const Analytics = require('../dist/cjs/index');
 const { version } = require('../package.json');
 
 const library = { name: 'analytics-node', version };
@@ -367,7 +367,7 @@ test('async rejection is contained under strict unhandled rejection handling', (
       '-e',
       `
     const assert = require('node:assert/strict');
-    const Analytics = require(${JSON.stringify(require.resolve('../src'))});
+    const Analytics = require(${JSON.stringify(require.resolve('../dist/cjs/index'))});
     const client = new Analytics('key', { beforeEnqueue: async () => { throw Error('async'); } });
     client.flushed = true;
     client.logger.error = () => {};
@@ -406,4 +406,23 @@ test('without a hook, validation and delivery are unchanged', async (t) => {
   await plain.client.flush();
   await hooked.client.flush();
   t.deepEqual(plain.post.firstCall.args, hooked.post.firstCall.args);
+});
+
+test('beforeEnqueue receives the client instance as this', async (t) => {
+  let seenThis;
+  const { client, post } = createClient(t, {
+    beforeEnqueue(event) {
+      seenThis = this;
+      return {
+        ...event,
+        properties: { ...event.properties, writeKeyLength: this.writeKey.length },
+      };
+    },
+  });
+  client.track(input());
+  await client.flush();
+  t.is(seenThis, client);
+  t.true(post.calledOnce);
+  t.is(sent(post).properties.writeKeyLength, client.writeKey.length);
+  t.false(client.logger.error.called);
 });

@@ -1,37 +1,99 @@
-const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const packageRoot = path.resolve(__dirname, '..', 'dist');
 const manifestPath = path.join(packageRoot, 'package.json');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
-for (const field of ['main', 'module', 'types']) {
-  assert.strictEqual(typeof manifest[field], 'string', `package.json is missing "${field}"`);
-  assert.ok(!path.isAbsolute(manifest[field]), `${field} entry point must be relative`);
+function assertPackageFile(relativePath, label) {
+  assert.strictEqual(typeof relativePath, 'string', `${label} must be a string`);
+  assert.ok(!path.isAbsolute(relativePath), `${label} must be relative`);
   assert.ok(
-    !manifest[field].split(/[\\/]+/).includes('..'),
-    `${field} entry point must not escape the package root`,
+    !relativePath.split(/[\\/]+/).includes('..'),
+    `${label} must not escape the package root`,
   );
 
-  const entryPoint = path.resolve(packageRoot, manifest[field]);
+  const entryPoint = path.resolve(packageRoot, relativePath);
   const relativeEntryPoint = path.relative(packageRoot, entryPoint);
   assert.ok(
     relativeEntryPoint &&
       !relativeEntryPoint.startsWith(`..${path.sep}`) &&
       !path.isAbsolute(relativeEntryPoint),
-    `${field} entry point must remain within the package root`,
+    `${label} must remain within the package root`,
   );
 
   const entryPointStats = fs.statSync(entryPoint, { throwIfNoEntry: false });
-  assert.ok(entryPointStats?.isFile(), `${field} entry point is not a file: ${manifest[field]}`);
+  assert.ok(entryPointStats?.isFile(), `${label} is not a file: ${relativePath}`);
+  return entryPoint;
 }
 
-const sdk = require(packageRoot);
-assert.strictEqual(
-  typeof sdk,
-  'function',
-  'CommonJS entry point does not export the SDK constructor',
-);
+function collectJsFiles(dir) {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectJsFiles(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith('.js')) {
+      results.push(fullPath);
+    }
+  }
+  return results;
+}
 
-console.log('Packaged SDK entry points are valid.');
+async function main() {
+  for (const field of ['main', 'module', 'types']) {
+    assertPackageFile(manifest[field], `package.json "${field}"`);
+  }
+
+  const esmPkg = JSON.parse(fs.readFileSync(path.join(packageRoot, 'esm', 'package.json'), 'utf8'));
+  const cjsPkg = JSON.parse(fs.readFileSync(path.join(packageRoot, 'cjs', 'package.json'), 'utf8'));
+  assert.strictEqual(esmPkg.type, 'module', 'dist/esm/package.json must set type: "module"');
+  assert.strictEqual(cjsPkg.type, 'commonjs', 'dist/cjs/package.json must set type: "commonjs"');
+
+  const esmJsFiles = collectJsFiles(path.join(packageRoot, 'esm'));
+  assert.ok(esmJsFiles.length > 0, 'dist/esm must contain compiled JavaScript files');
+  for (const file of esmJsFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.ok(
+      !/\bmodule\.exports\b/.test(content),
+      `ESM artifact must not use module.exports: ${path.relative(packageRoot, file)}`,
+    );
+    assert.ok(
+      fs.existsSync(`${file}.map`),
+      `ESM artifact is missing source map: ${path.relative(packageRoot, file)}.map`,
+    );
+  }
+
+  const cjsSdk = require(packageRoot);
+  assert.strictEqual(
+    typeof cjsSdk,
+    'function',
+    'CommonJS entry point does not export the SDK constructor',
+  );
+  const cjsClient = new cjsSdk('test-write-key', { enable: false });
+  assert.strictEqual(cjsClient.writeKey, 'test-write-key');
+
+  const esmEntry = path.resolve(packageRoot, manifest.module);
+  const esmMod = await import(pathToFileURL(esmEntry).href);
+  assert.strictEqual(
+    typeof esmMod.default,
+    'function',
+    'ESM entry point default export is not a constructor',
+  );
+  assert.strictEqual(
+    esmMod.Analytics,
+    esmMod.default,
+    'ESM named Analytics export must match default export',
+  );
+  const esmClient = new esmMod.default('test-write-key', { enable: false });
+  assert.strictEqual(esmClient.writeKey, 'test-write-key');
+
+  console.log('Packaged SDK entry points (CJS and ESM) are valid.');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
