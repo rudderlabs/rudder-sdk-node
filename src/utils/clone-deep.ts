@@ -1,6 +1,13 @@
 const objectToString = Object.prototype.toString;
 
-type TypedArrayConstructor = new (buffer: ArrayBuffer) => ArrayBufferView;
+type TypedArrayConstructor = new (
+  buffer: ArrayBufferLike,
+  byteOffset?: number,
+  length?: number,
+) => ArrayBufferView;
+
+// Integer-index keys, such as typed array elements or array entries.
+const INDEX_KEY = /^(?:0|[1-9]\d*)$/;
 
 const TYPED_ARRAY_CONSTRUCTORS: Readonly<Record<string, TypedArrayConstructor | undefined>> = {
   '[object Int8Array]': Int8Array,
@@ -17,11 +24,18 @@ const TYPED_ARRAY_CONSTRUCTORS: Readonly<Record<string, TypedArrayConstructor | 
   '[object BigUint64Array]': BigUint64Array,
 };
 
+/**
+ * Copies the own enumerable properties of `source` to `target`.
+ *
+ * With `skipExistingIndexes`, integer-index keys that `target` already has are skipped, because
+ * the clone already holds those elements. Other keys are always copied, so a caller's value
+ * replaces a value that a subclass constructor set on the clone.
+ */
 function copyOwnEnumerableProperties(
   source: object,
   target: object,
   seen: WeakMap<object, unknown>,
-  skipExistingOwn: boolean = false,
+  skipExistingIndexes: boolean = false,
 ): void {
   const record = source as Record<PropertyKey, unknown>;
   const keys: PropertyKey[] = [
@@ -32,11 +46,19 @@ function copyOwnEnumerableProperties(
   ];
 
   for (const key of keys) {
-    if (skipExistingOwn && Object.prototype.hasOwnProperty.call(target, key)) {
+    const existing = Object.getOwnPropertyDescriptor(target, key);
+    if (skipExistingIndexes && existing && typeof key === 'string' && INDEX_KEY.test(key)) {
+      continue;
+    }
+    const copy = cloneDeep(record[key], seen);
+    if (existing && !existing.configurable) {
+      if (existing.writable) {
+        (target as Record<PropertyKey, unknown>)[key] = copy;
+      }
       continue;
     }
     Object.defineProperty(target, key, {
-      value: cloneDeep(record[key], seen),
+      value: copy,
       enumerable: true,
       configurable: true,
       writable: true,
@@ -62,10 +84,10 @@ function finalizeClone<T>(
   cloned: object,
   prototype: object | null,
   seen: WeakMap<object, unknown>,
-  skipExistingOwn: boolean = false,
+  skipExistingIndexes: boolean = false,
 ): T {
   prepareClone(source, cloned, prototype, seen);
-  copyOwnEnumerableProperties(source, cloned, seen, skipExistingOwn);
+  copyOwnEnumerableProperties(source, cloned, seen, skipExistingIndexes);
   return cloned as T;
 }
 
