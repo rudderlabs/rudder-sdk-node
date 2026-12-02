@@ -193,3 +193,65 @@ test('retry hooks keep axiosRetryConfig as their this receiver', async (t) => {
   t.is(receivers.onRetry, retryConfig);
   t.is(receivers.onMaxRetryTimesExceeded, retryConfig);
 });
+
+test('retry and error snapshots preserve AxiosHeaders methods without exposing credentials or mutating retries', async (t) => {
+  let requests = 0;
+  const observed = [];
+  const url = await receiver(t, (req, res) => {
+    requests += 1;
+    t.is(req.headers.authorization, `Basic ${token}`);
+    t.true(req.headers['user-agent'].startsWith('analytics-node/'));
+    req.resume();
+    if (requests === 1) {
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '0' }).end('{}');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+  });
+
+  const analytics = client(t, url, {
+    gzip: false,
+    retryCount: 1,
+    axiosRetryConfig: {
+      retryDelay: () => 0,
+      onRetry: (count, error, config) => {
+        observed.push({
+          count,
+          isErrorHeadersInstance: error.config.headers instanceof axios.AxiosHeaders,
+          isConfigHeadersInstance: config.headers instanceof axios.AxiosHeaders,
+          isResponseHeadersInstance: error.response.headers instanceof axios.AxiosHeaders,
+          errorContentType: error.config.headers.get('Content-Type'),
+          errorContentTypeLower: error.config.headers.get('content-type'),
+          configUserAgent: config.headers.get('User-Agent'),
+          responseRetryAfter: error.response.headers.get('retry-after'),
+          errorAuth: error.config.headers.get('Authorization'),
+          configAuth: config.headers.get('authorization'),
+        });
+        safeDump(t, error);
+        safeDump(t, config);
+        // Mutating snapshot headers via AxiosHeaders methods must not affect the retry request.
+        error.config.headers.set('Authorization', 'Bearer tampered');
+        config.headers.delete('user-agent');
+      },
+    },
+  });
+
+  analytics.track({ event: 'axios headers methods', userId: 'user-1' });
+  await analytics.flush();
+
+  t.is(requests, 2, 'configured retry must complete after onRetry reads headers via .get()');
+  t.is(observed.length, 1);
+  t.deepEqual(observed[0], {
+    count: 1,
+    isErrorHeadersInstance: true,
+    isConfigHeadersInstance: true,
+    isResponseHeadersInstance: true,
+    errorContentType: 'application/json',
+    errorContentTypeLower: 'application/json',
+    configUserAgent: observed[0].configUserAgent,
+    responseRetryAfter: '0',
+    errorAuth: undefined,
+    configAuth: undefined,
+  });
+  t.true(observed[0].configUserAgent.startsWith('analytics-node/'));
+});
