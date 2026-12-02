@@ -7,7 +7,9 @@ const { default: test } = require('ava');
 const Sinon = require('sinon');
 const { setImmediate: nextTurn, setTimeout } = require('node:timers/promises');
 const { AssertionError } = require('assert');
+const http = require('node:http');
 const { inspect } = require('node:util');
+const vm = require('node:vm');
 
 const Analytics = require('../dist/cjs/index');
 const { version } = require('../package.json');
@@ -1785,4 +1787,160 @@ test('ensure library information not overridden if provided undefined in context
   const actualContext = client.queue[0].message.context;
 
   t.deepEqual(actualContext.library, context.library);
+});
+
+test('flush - sends cross-realm boxed string userId and anonymousId without extra quotes', async (t) => {
+  const receivedBodies = [];
+  const captureServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+
+  await new Promise((resolve) => captureServer.listen(0, '127.0.0.1', resolve));
+  const { port: capturePort } = captureServer.address();
+
+  try {
+    const client = new Analytics('key', {
+      dataPlaneUrl: `http://127.0.0.1:${capturePort}`,
+      gzip: false,
+      flushAt: 10,
+      flushInterval: 60_000,
+      logLevel: 'error',
+      retryCount: 0,
+    });
+    createdClients.push(client);
+    client.flushed = true;
+
+    const crossRealmUserId = vm.runInNewContext('new String("user-123")');
+    const crossRealmAnonId = vm.runInNewContext('new String("anon-456")');
+
+    client.track({
+      userId: crossRealmUserId,
+      anonymousId: crossRealmAnonId,
+      event: 'Cross Realm IDs',
+    });
+
+    await client.flush();
+
+    t.is(receivedBodies.length, 1);
+    t.is(receivedBodies[0].batch[0].userId, 'user-123');
+    t.is(receivedBodies[0].batch[0].anonymousId, 'anon-456');
+  } finally {
+    await new Promise((resolve) => captureServer.close(resolve));
+  }
+});
+
+test('flush - preserves own toJSON serializers on Maps, Sets, TypedArrays, DataViews, Buffers, ArrayBuffers, and Arrays', async (t) => {
+  const receivedBodies = [];
+  const captureServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+
+  await new Promise((resolve) => captureServer.listen(0, '127.0.0.1', resolve));
+  const { port: capturePort } = captureServer.address();
+
+  try {
+    const client = new Analytics('key', {
+      dataPlaneUrl: `http://127.0.0.1:${capturePort}`,
+      gzip: false,
+      flushAt: 10,
+      flushInterval: 60_000,
+      logLevel: 'error',
+      retryCount: 0,
+    });
+    createdClients.push(client);
+    client.flushed = true;
+
+    const map = new Map([['plan', 'pro']]);
+    map.toJSON = function () {
+      return Object.fromEntries(this);
+    };
+
+    const set = new Set(['read', 'write']);
+    set.toJSON = function () {
+      return Array.from(this);
+    };
+
+    const bytes = new Uint8Array([1, 2, 3]);
+    bytes.toJSON = function () {
+      return Array.from(this);
+    };
+
+    class MeasuredBytes extends Uint8Array {
+      #unit = 'ms';
+
+      toJSON() {
+        return { values: Array.from(this), unit: this.#unit };
+      }
+    }
+    const measuredBytes = new MeasuredBytes([15, 30]);
+
+    const view = new DataView(new Uint8Array([4, 5]).buffer);
+    view.toJSON = function () {
+      return [this.getUint8(0), this.getUint8(1)];
+    };
+
+    const buf = Buffer.from([6, 7]);
+    buf.toJSON = function () {
+      return Array.from(this);
+    };
+
+    const ab = new Uint8Array([8, 9]).buffer;
+    ab.toJSON = function () {
+      return Array.from(new Uint8Array(this));
+    };
+
+    const arr = ['x', 'y'];
+    arr.toJSON = function () {
+      return { values: [...this] };
+    };
+
+    const crossRealmMap = vm.runInNewContext(
+      'const m = new Map([["seat", 3]]); m.toJSON = function () { return Object.fromEntries(this); }; m;',
+    );
+
+    client.track({
+      userId: 'user-1',
+      event: 'Custom Serializers',
+      properties: {
+        map,
+        set,
+        bytes,
+        measuredBytes,
+        view,
+        buf,
+        ab,
+        arr,
+        crossRealmMap,
+      },
+    });
+
+    await client.flush();
+
+    t.is(receivedBodies.length, 1);
+    t.deepEqual(receivedBodies[0].batch[0].properties, {
+      map: { plan: 'pro' },
+      set: ['read', 'write'],
+      bytes: [1, 2, 3],
+      measuredBytes: { values: [15, 30], unit: 'ms' },
+      view: [4, 5],
+      buf: [6, 7],
+      ab: [8, 9],
+      arr: { values: ['x', 'y'] },
+      crossRealmMap: { seat: 3 },
+    });
+  } finally {
+    await new Promise((resolve) => captureServer.close(resolve));
+  }
 });
