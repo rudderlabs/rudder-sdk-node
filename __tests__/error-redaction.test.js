@@ -255,3 +255,59 @@ test('retry and error snapshots preserve AxiosHeaders methods without exposing c
   });
   t.true(observed[0].configUserAgent.startsWith('analytics-node/'));
 });
+
+test('retry snapshots keep headers from an ESM axios client passed to the CommonJS SDK', async (t) => {
+  const { default: esmAxios } = await import('axios');
+  t.not(esmAxios.AxiosHeaders, axios.AxiosHeaders, 'test needs separate AxiosHeaders classes');
+
+  let requests = 0;
+  const observed = [];
+  const url = await receiver(t, (req, res) => {
+    requests += 1;
+    t.is(req.headers.authorization, `Basic ${token}`);
+    req.resume();
+    if (requests === 1) {
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '0' }).end('{}');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+  });
+
+  const analytics = client(t, url, {
+    gzip: false,
+    retryCount: 1,
+    axiosInstance: esmAxios.create(),
+    axiosRetryConfig: {
+      retryDelay: () => 0,
+      onRetry: (count, error, config) => {
+        observed.push({
+          count,
+          responseRetryAfter: error.response?.headers['retry-after'],
+          responseRetryAfterGet: error.response?.headers.get('retry-after'),
+          isResponseHeadersEsmInstance: error.response?.headers instanceof esmAxios.AxiosHeaders,
+          isConfigHeadersEsmInstance: config.headers instanceof esmAxios.AxiosHeaders,
+          configContentType: config.headers.get('content-type'),
+          configAuth: config.headers.get('authorization'),
+        });
+        safeDump(t, error);
+        safeDump(t, config);
+      },
+    },
+  });
+
+  analytics.track({ event: 'esm axios headers', userId: 'user-1' });
+  await analytics.flush();
+
+  t.is(requests, 2, 'retry must complete after onRetry reads response headers');
+  t.deepEqual(observed, [
+    {
+      count: 1,
+      responseRetryAfter: '0',
+      responseRetryAfterGet: '0',
+      isResponseHeadersEsmInstance: true,
+      isConfigHeadersEsmInstance: true,
+      configContentType: 'application/json',
+      configAuth: undefined,
+    },
+  ]);
+});
