@@ -452,3 +452,29 @@ test('cloneDeep keeps caller values for fields that a typed array subclass const
   t.is(cloned.duration.unit, 's');
   t.deepEqual(JSON.parse(JSON.stringify(cloned)), { duration: { value: 5, unit: 's' } });
 });
+
+test('cloneDeep keeps the backing buffer, byte offset, and length of DataViews and TypedArrays', (t) => {
+  const record = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
+  const view = new DataView(record, 2, 1);
+  const words = new Uint16Array(record, 2, 2);
+  class Field extends DataView {}
+  const field = new Field(record, 4, 3);
+
+  const cloned = cloneDeep({ view, words, field });
+
+  for (const [name, source] of Object.entries({ view, words, field })) {
+    const copy = cloned[name];
+    t.not(copy, source, name);
+    t.not(copy.buffer, source.buffer, name);
+    t.is(copy.byteOffset, source.byteOffset, name);
+    t.is(copy.byteLength, source.byteLength, name);
+    t.is(copy.buffer.byteLength, 8, name);
+    t.deepEqual(Array.from(new Uint8Array(copy.buffer)), [1, 2, 3, 4, 5, 6, 7, 8], name);
+  }
+  t.is(cloned.view.getUint8(0), 3);
+  t.is(cloned.words.length, 2);
+  t.true(cloned.field instanceof Field);
+
+  cloned.view.setUint8(0, 99);
+  t.is(view.getUint8(0), 3, 'clone must not share the source buffer');
+});
