@@ -38,7 +38,15 @@ function runCommand(command, args, cwd) {
 function packDist(destinationDir) {
   const output = execFileSync(
     'npm',
-    ['pack', './dist', '--ignore-scripts', '--json', '--pack-destination', destinationDir],
+    [
+      'pack',
+      './dist',
+      '--ignore-scripts',
+      '--foreground-scripts=false',
+      '--json',
+      '--pack-destination',
+      destinationDir,
+    ],
     {
       cwd: repositoryRoot,
       encoding: 'utf8',
