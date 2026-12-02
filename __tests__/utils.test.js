@@ -188,9 +188,34 @@ test('cloneDeep preserves own enumerable properties, symbols, cycles, and custom
   const subTyped = new HexBytes('cafe');
   subTyped.label = 'bytes';
 
-  class CustomDataView extends DataView {
+  class MeasuredBytes extends Uint8Array {
+    #unit = 'ms';
+
     toJSON() {
-      return [this.getUint8(0), this.getUint8(1)];
+      return { values: Array.from(this), unit: this.#unit };
+    }
+  }
+  const measuredTyped = new MeasuredBytes([12, 34]);
+  measuredTyped.tag = 'latency';
+
+  class StrictHexBytes extends Uint8Array {
+    constructor(hex) {
+      if (typeof hex !== 'string') {
+        throw new TypeError('hex string required');
+      }
+      super(Buffer.from(hex, 'hex'));
+    }
+    toJSON() {
+      return { strictHex: Buffer.from(this).toString('hex') };
+    }
+  }
+  const strictSubTyped = new StrictHexBytes('beef');
+
+  class CustomDataView extends DataView {
+    #unit = 'bytes';
+
+    toJSON() {
+      return { bytes: [this.getUint8(0), this.getUint8(1)], unit: this.#unit };
     }
   }
   const view = new CustomDataView(new Uint8Array([3, 4]).buffer);
@@ -221,6 +246,8 @@ test('cloneDeep preserves own enumerable properties, symbols, cycles, and custom
     set,
     sharedBytes,
     subTyped,
+    measuredTyped,
+    strictSubTyped,
     view,
     buf,
     ab,
@@ -246,6 +273,13 @@ test('cloneDeep preserves own enumerable properties, symbols, cycles, and custom
   t.true(cloned.subTyped instanceof HexBytes);
   t.is(cloned.subTyped.label, 'bytes');
 
+  t.not(cloned.measuredTyped, measuredTyped);
+  t.true(cloned.measuredTyped instanceof MeasuredBytes);
+  t.is(cloned.measuredTyped.tag, 'latency');
+
+  t.not(cloned.strictSubTyped, strictSubTyped);
+  t.true(cloned.strictSubTyped instanceof StrictHexBytes);
+
   t.true(cloned.view instanceof CustomDataView);
   t.not(cloned.view.extra, view.extra);
   t.deepEqual(cloned.view.extra, { ok: true });
@@ -259,7 +293,9 @@ test('cloneDeep preserves own enumerable properties, symbols, cycles, and custom
     set: ['alpha', 'beta'],
     sharedBytes: [10, 20],
     subTyped: { hex: 'cafe' },
-    view: [3, 4],
+    measuredTyped: { values: [12, 34], unit: 'ms' },
+    strictSubTyped: { strictHex: 'beef' },
+    view: { bytes: [3, 4], unit: 'bytes' },
     buf: { customBuf: [7, 8] },
     ab: [5, 6],
     arr: { items: [1, 2] },
