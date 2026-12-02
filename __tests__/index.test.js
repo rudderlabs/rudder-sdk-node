@@ -660,9 +660,57 @@ test('flush - async errorHandler rejection is caught without an unhandled reject
     pQueueClient.queue = [{ message: 'a', callback: noop }];
 
     t.is(await pQueueClient.flush(), undefined);
-    t.true(pQueueHandlerRejected);
+    t.false(pQueueHandlerRejected);
 
+    await setTimeout(40);
+    t.true(pQueueHandlerRejected);
+    t.deepEqual(unhandled.rejections, []);
+  } finally {
+    unhandled.stop();
+  }
+});
+
+test('flush - allows errorHandler to retry via await client.flush() after a persistent queue failure', async (t) => {
+  const unhandled = recordUnhandledRejections();
+  try {
+    let resolveHandler;
+    let rejectHandler;
+    const handlerSettled = new Promise((resolve, reject) => {
+      resolveHandler = resolve;
+      rejectHandler = reject;
+    });
+
+    const client = createUnreachableClient({
+      flushAt: 10,
+      flushInterval: 10000,
+      errorHandler: async () => {
+        try {
+          resolveHandler(await client.flush());
+        } catch (err) {
+          rejectHandler(err);
+        }
+      },
+    });
+    client.flushed = true;
+    const add = Sinon.stub()
+      .onFirstCall()
+      .rejects(new Error('redis down'))
+      .onSecondCall()
+      .resolves({ id: 'job-2' });
+    client.pQueue = { add };
+    client.pQueueInitialized = true;
+    client.track({ event: 'retry-me', userId: 'user-1' });
+
+    t.is(await client.flush(), undefined);
+    const retriedBatch = await handlerSettled;
+    clearTimeout(client.timer);
+    clearTimeout(client.flushTimer);
     await setTimeout(20);
+
+    t.is(add.callCount, 2);
+    t.is(client.queue.length, 0);
+    t.is(retriedBatch.batch.length, 1);
+    t.is(retriedBatch.batch[0].event, 'retry-me');
     t.deepEqual(unhandled.rejections, []);
   } finally {
     unhandled.stop();
