@@ -21,7 +21,7 @@
     ".": {
       "package-name": "@rudderstack/rudder-sdk-node",
       "changelog-path": "CHANGELOG.md",
-      "extra-files": ["sonar-project.properties"]
+      "extra-files": ["sonar-project.properties", "src/version.ts"]
     }
   }
 }

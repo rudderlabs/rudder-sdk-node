@@ -2,7 +2,7 @@
 const { default: test } = require('ava');
 const { spy, stub, useFakeTimers } = require('sinon');
 const { setImmediate: nextTurn } = require('node:timers/promises');
-const Analytics = require('../src');
+const Analytics = require('../dist/cjs/index');
 
 // Node runner for rudder-specs/sdk-architecture/sdks/llds/before-enqueue/fixtures/conformance.json.
 const SIZE_WARNING =
