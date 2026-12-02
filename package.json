@@ -5,6 +5,19 @@
   "main": "./cjs/index.js",
   "module": "./esm/index.js",
   "types": "./cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./esm/index.d.ts",
+        "default": "./esm/index.js"
+      },
+      "require": {
+        "types": "./cjs/index.d.ts",
+        "default": "./cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
   "license": "MIT",
   "repository": "rudderlabs/rudder-sdk-node",
   "author": {
@@ -30,7 +43,8 @@
     "build": "rm -rf dist && npm run build:cjs && npm run build:esm && npm run copy:assets",
     "test": "npm run package && AVA_MODE_ON=true nyc --reporter=lcov --reporter=html --reporter=text --reporter=text-summary ava --serial --verbose && npm run test:types",
     "test:ci": "npm run package && AVA_MODE_ON=true nyc --reporter=lcov --reporter=text --reporter=text-summary --reporter=clover ava --serial --verbose && npm run test:types",
-    "test:deno": "npm run package && node scripts/prepare-deno-test.js && deno test --config .deno-test/deno.json --allow-env --allow-net=127.0.0.1 tests/deno",
+    "test:consumers": "npm run package && node scripts/test-consumers.js",
+    "test:deno": "npm run package && node scripts/prepare-deno-test.js && deno check --config .deno-test/deno.json tests/deno/types_check.ts && deno test --config .deno-test/deno.json --allow-env --allow-net=127.0.0.1 tests/deno",
     "test:types": "tsc -p tsconfig.types.json && tsc -p tsconfig.types.esm.json",
     "check:lint": "eslint src",
     "check:lint:ci": "eslint src -f json -o reports/eslint.json || exit 0",
@@ -80,7 +94,7 @@
     "lines": 79
   },
   "engines": {
-    "node": ">=16.13.0"
+    "node": ">=22.0.0"
   },
   "keywords": [
     "analytics"
