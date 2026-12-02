@@ -1225,7 +1225,7 @@ export class Analytics {
           this.state = 'idle';
           return data;
         })
-        .catch(async (error: AnalyticsError): Promise<FlushBatchResult> => {
+        .catch((error: AnalyticsError): FlushBatchResult => {
           if (this.timer) {
             clearTimeout(this.timer as ReturnType<typeof setTimeout>);
           }
@@ -1243,7 +1243,12 @@ export class Analytics {
           // The items are back in the queue for the retry above; report the error
           // instead of rejecting, so flush() stops here rather than retrying at once.
           if (typeof this.errorHandler === 'function') {
-            await this.errorHandler(error);
+            const result = this.errorHandler(error);
+            if (isPromiseLike(result)) {
+              Promise.resolve(result).catch((handlerError: unknown) => {
+                this.logger.debug(`errorHandler failed: ${handlerError}`);
+              });
+            }
           }
           return BATCH_NOT_SENT;
         });
