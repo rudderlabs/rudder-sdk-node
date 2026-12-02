@@ -7,7 +7,9 @@ const { default: test } = require('ava');
 const Sinon = require('sinon');
 const { setImmediate: nextTurn, setTimeout } = require('node:timers/promises');
 const { AssertionError } = require('assert');
+const http = require('node:http');
 const { inspect } = require('node:util');
+const vm = require('node:vm');
 
 const Analytics = require('../dist/cjs/index');
 const { version } = require('../package.json');
@@ -1785,4 +1787,50 @@ test('ensure library information not overridden if provided undefined in context
   const actualContext = client.queue[0].message.context;
 
   t.deepEqual(actualContext.library, context.library);
+});
+
+test('flush - sends cross-realm boxed string userId and anonymousId without extra quotes', async (t) => {
+  const receivedBodies = [];
+  const captureServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+
+  await new Promise((resolve) => captureServer.listen(0, '127.0.0.1', resolve));
+  const { port: capturePort } = captureServer.address();
+
+  try {
+    const client = new Analytics('key', {
+      dataPlaneUrl: `http://127.0.0.1:${capturePort}`,
+      gzip: false,
+      flushAt: 10,
+      flushInterval: 60_000,
+      logLevel: 'error',
+      retryCount: 0,
+    });
+    createdClients.push(client);
+    client.flushed = true;
+
+    const crossRealmUserId = vm.runInNewContext('new String("user-123")');
+    const crossRealmAnonId = vm.runInNewContext('new String("anon-456")');
+
+    client.track({
+      userId: crossRealmUserId,
+      anonymousId: crossRealmAnonId,
+      event: 'Cross Realm IDs',
+    });
+
+    await client.flush();
+
+    t.is(receivedBodies.length, 1);
+    t.is(receivedBodies[0].batch[0].userId, 'user-123');
+    t.is(receivedBodies[0].batch[0].anonymousId, 'anon-456');
+  } finally {
+    await new Promise((resolve) => captureServer.close(resolve));
+  }
 });
