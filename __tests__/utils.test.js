@@ -433,3 +433,22 @@ test('string utilities and pure-JS MD5 preserve exact legacy behavior', (t) => {
   );
   t.is(md5Hex('rudderstack-🚀-utf8'), '958223779382e2653d5bda68df4b87ae');
 });
+
+test('cloneDeep keeps caller values for fields that a typed array subclass constructor sets', (t) => {
+  class Duration extends Float64Array {
+    unit = 'ms';
+
+    toJSON() {
+      return { value: this[0], unit: this.unit };
+    }
+  }
+  const duration = new Duration([5]);
+  duration.unit = 's';
+
+  const cloned = cloneDeep({ duration });
+
+  t.not(cloned.duration, duration);
+  t.true(cloned.duration instanceof Duration);
+  t.is(cloned.duration.unit, 's');
+  t.deepEqual(JSON.parse(JSON.stringify(cloned)), { duration: { value: 5, unit: 's' } });
+});
