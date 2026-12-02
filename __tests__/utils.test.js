@@ -152,6 +152,121 @@ test('cloneDeep handles cross-realm Dates, Date subclasses, custom Date toJSON, 
   t.deepEqual(Array.from(clonedCrossRealmSet), [{ n: 8 }]);
 });
 
+test('cloneDeep preserves own enumerable properties, symbols, cycles, and custom serializers on Maps, Sets, Views, ArrayBuffers, and Arrays', (t) => {
+  const sym = Symbol('serializer-meta');
+
+  const map = new Map([['plan', 'pro']]);
+  map.toJSON = function () {
+    return Object.fromEntries(this);
+  };
+  map.meta = { tier: 1 };
+  map[sym] = { tag: 'map-sym' };
+  map.self = map;
+
+  const set = new Set(['alpha', 'beta']);
+  set.toJSON = function () {
+    return Array.from(this);
+  };
+  set[sym] = { tag: 'set-sym' };
+
+  const shared = new SharedArrayBuffer(4);
+  const sharedBytes = new Uint8Array(shared, 1, 2);
+  sharedBytes.set([10, 20]);
+  sharedBytes.toJSON = function () {
+    return Array.from(this);
+  };
+  sharedBytes.self = sharedBytes;
+
+  class HexBytes extends Uint8Array {
+    constructor(hex) {
+      super(Buffer.from(hex, 'hex'));
+    }
+    toJSON() {
+      return { hex: Buffer.from(this).toString('hex') };
+    }
+  }
+  const subTyped = new HexBytes('cafe');
+  subTyped.label = 'bytes';
+
+  class CustomDataView extends DataView {
+    toJSON() {
+      return [this.getUint8(0), this.getUint8(1)];
+    }
+  }
+  const view = new CustomDataView(new Uint8Array([3, 4]).buffer);
+  view.extra = { ok: true };
+
+  const buf = Buffer.from([7, 8]);
+  buf.toJSON = function () {
+    return { customBuf: Array.from(this) };
+  };
+
+  const ab = new Uint8Array([5, 6]).buffer;
+  ab.toJSON = function () {
+    return Array.from(new Uint8Array(this));
+  };
+
+  const arr = [1, 2];
+  arr.toJSON = function () {
+    return { items: [...this] };
+  };
+  arr.meta = { page: 1 };
+
+  const crossRealmMap = vm.runInNewContext(
+    'const m = new Map([["plan", "enterprise"]]); m.toJSON = function () { return Object.fromEntries(this); }; m;',
+  );
+
+  const cloned = cloneDeep({
+    map,
+    set,
+    sharedBytes,
+    subTyped,
+    view,
+    buf,
+    ab,
+    arr,
+    crossRealmMap,
+  });
+
+  t.not(cloned.map, map);
+  t.is(cloned.map.self, cloned.map);
+  t.not(cloned.map.meta, map.meta);
+  t.deepEqual(cloned.map.meta, { tier: 1 });
+  t.not(cloned.map[sym], map[sym]);
+  t.deepEqual(cloned.map[sym], { tag: 'map-sym' });
+
+  t.not(cloned.set, set);
+  t.not(cloned.set[sym], set[sym]);
+  t.deepEqual(cloned.set[sym], { tag: 'set-sym' });
+
+  t.not(cloned.sharedBytes, sharedBytes);
+  t.is(cloned.sharedBytes.self, cloned.sharedBytes);
+  t.deepEqual(Array.from(cloned.sharedBytes), [10, 20]);
+
+  t.true(cloned.subTyped instanceof HexBytes);
+  t.is(cloned.subTyped.label, 'bytes');
+
+  t.true(cloned.view instanceof CustomDataView);
+  t.not(cloned.view.extra, view.extra);
+  t.deepEqual(cloned.view.extra, { ok: true });
+
+  t.not(cloned.arr, arr);
+  t.not(cloned.arr.meta, arr.meta);
+  t.deepEqual(cloned.arr.meta, { page: 1 });
+
+  t.deepEqual(JSON.parse(JSON.stringify(cloned)), {
+    map: { plan: 'pro' },
+    set: ['alpha', 'beta'],
+    sharedBytes: [10, 20],
+    subTyped: { hex: 'cafe' },
+    view: [3, 4],
+    buf: { customBuf: [7, 8] },
+    ab: [5, 6],
+    arr: { items: [1, 2] },
+    crossRealmMap: { plan: 'enterprise' },
+  });
+});
+
 test('cloneDeep returns unhandled built-in tags as-is and preserves URL and Error payloads', async (t) => {
   class SerializableError extends Error {
     toJSON() {
