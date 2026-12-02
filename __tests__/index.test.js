@@ -1877,6 +1877,15 @@ test('flush - preserves own toJSON serializers on Maps, Sets, TypedArrays, DataV
       return Array.from(this);
     };
 
+    class MeasuredBytes extends Uint8Array {
+      #unit = 'ms';
+
+      toJSON() {
+        return { values: Array.from(this), unit: this.#unit };
+      }
+    }
+    const measuredBytes = new MeasuredBytes([15, 30]);
+
     const view = new DataView(new Uint8Array([4, 5]).buffer);
     view.toJSON = function () {
       return [this.getUint8(0), this.getUint8(1)];
@@ -1908,6 +1917,7 @@ test('flush - preserves own toJSON serializers on Maps, Sets, TypedArrays, DataV
         map,
         set,
         bytes,
+        measuredBytes,
         view,
         buf,
         ab,
@@ -1923,6 +1933,7 @@ test('flush - preserves own toJSON serializers on Maps, Sets, TypedArrays, DataV
       map: { plan: 'pro' },
       set: ['read', 'write'],
       bytes: [1, 2, 3],
+      measuredBytes: { values: [15, 30], unit: 'ms' },
       view: [4, 5],
       buf: [6, 7],
       ab: [8, 9],
