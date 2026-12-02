@@ -1,9 +1,16 @@
 export { md5Hex } from './md5.js';
 
 const TRAILING_SLASHES_REGEX = /\/+$/;
+const objectToString = Object.prototype.toString;
 
 export function isString(value: unknown): value is string {
-  return typeof value === 'string' || value instanceof String;
+  return (
+    typeof value === 'string' ||
+    (typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value) &&
+      objectToString.call(value) === '[object String]')
+  );
 }
 
 export function removeTrailingSlash(value: string): string {

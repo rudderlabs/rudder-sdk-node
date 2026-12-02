@@ -249,6 +249,9 @@ test('valueType matches legacy component-type classifications', (t) => {
 test('string utilities and pure-JS MD5 preserve exact legacy behavior', (t) => {
   t.true(isString('hello'));
   t.true(isString(new String('hello')));
+  t.true(isString(vm.runInNewContext('new String("user-123")')));
+  t.false(isString(['hello']));
+  t.false(isString(new Number(123)));
   t.false(isString(123));
   t.false(isString(null));
 
