@@ -12,10 +12,22 @@ fs.mkdirSync(testRoot, { recursive: true });
 const packResult = JSON.parse(
   execFileSync(
     'npm',
-    ['pack', './dist', '--ignore-scripts', '--json', '--pack-destination', testRoot],
+    [
+      'pack',
+      './dist',
+      '--ignore-scripts',
+      '--foreground-scripts=false',
+      '--json',
+      '--pack-destination',
+      testRoot,
+    ],
     {
       cwd: repositoryRoot,
       encoding: 'utf8',
+      env: {
+        ...process.env,
+        HUSKY: '0',
+      },
     },
   ),
 );
