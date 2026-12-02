@@ -91,22 +91,39 @@ function finalizeClone<T>(
   return cloned as T;
 }
 
+function viewLength(view: ArrayBufferView, tag: string): number {
+  return tag === '[object DataView]'
+    ? view.byteLength
+    : (view as unknown as { length: number }).length;
+}
+
+function hasSameLayout(candidate: unknown, view: ArrayBufferView, tag: string): boolean {
+  return (
+    ArrayBuffer.isView(candidate) &&
+    objectToString.call(candidate) === tag &&
+    candidate.byteOffset === view.byteOffset &&
+    candidate.byteLength === view.byteLength &&
+    candidate.buffer.byteLength === view.buffer.byteLength
+  );
+}
+
+/**
+ * Clones a TypedArray or DataView with a copy of its whole backing buffer, so the clone keeps
+ * the byte offset, the view length, and the bytes outside the view. Buffers copy only their
+ * visible bytes.
+ */
 function cloneArrayBufferView(view: ArrayBufferView, tag: string): ArrayBufferView {
   if (Buffer.isBuffer(view)) {
     return Buffer.from(view);
   }
-  const sourceBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  const clonedBuffer = sourceBytes.slice().buffer;
-  const candidateCtor = view.constructor as
-    (new (buffer: ArrayBuffer) => ArrayBufferView) | undefined;
+  const clonedBuffer = view.buffer.slice(0);
+  const length = viewLength(view, tag);
+  const candidateCtor = view.constructor as TypedArrayConstructor | undefined;
   if (typeof candidateCtor === 'function') {
     try {
-      const candidate = new candidateCtor(clonedBuffer);
-      if (
-        ArrayBuffer.isView(candidate) &&
-        objectToString.call(candidate) === tag &&
-        candidate.byteLength === view.byteLength
-      ) {
+      const candidate = new candidateCtor(clonedBuffer, view.byteOffset, length);
+      if (hasSameLayout(candidate, view, tag)) {
+        const sourceBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
         const candidateBytes = new Uint8Array(
           candidate.buffer,
           candidate.byteOffset,
@@ -118,15 +135,15 @@ function cloneArrayBufferView(view: ArrayBufferView, tag: string): ArrayBufferVi
       }
     } catch {
       // Fall back to the built-in constructor when a custom subclass constructor
-      // does not accept a single ArrayBuffer argument.
+      // does not accept (buffer, byteOffset, length) arguments.
     }
   }
   if (tag === '[object DataView]') {
-    return new DataView(clonedBuffer);
+    return new DataView(clonedBuffer, view.byteOffset, length);
   }
   const BuiltInTypedArrayCtor = TYPED_ARRAY_CONSTRUCTORS[tag];
   if (BuiltInTypedArrayCtor) {
-    return new BuiltInTypedArrayCtor(clonedBuffer);
+    return new BuiltInTypedArrayCtor(clonedBuffer, view.byteOffset, length);
   }
   return view;
 }
