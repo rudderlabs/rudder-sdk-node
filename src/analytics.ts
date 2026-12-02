@@ -99,6 +99,42 @@ type ErrorWithTransport = {
   };
 };
 
+const AXIOS_HEADERS_METHODS = ['get', 'set', 'has', 'delete', 'normalize', 'toJSON'] as const;
+
+// A caller-supplied Axios client can come from another module format than this build, for
+// example an ESM client passed to the CommonJS SDK. That client has its own AxiosHeaders
+// class, so `instanceof axios.AxiosHeaders` is false for its headers. Match the class shape.
+function isAxiosHeaders(value: unknown): value is AxiosHeadersInstance {
+  if (value instanceof axios.AxiosHeaders) return true;
+  if (!value || typeof value !== 'object') return false;
+  const constructor: unknown = (value as { constructor?: unknown }).constructor;
+  if (typeof constructor !== 'function') return false;
+  const statics = constructor as unknown as Record<string, unknown>;
+  return (
+    typeof statics.from === 'function' &&
+    typeof statics.accessor === 'function' &&
+    AXIOS_HEADERS_METHODS.every(
+      (method) => typeof (value as Record<string, unknown>)[method] === 'function',
+    )
+  );
+}
+
+// Create empty headers of the same class as `source`, so a snapshot of headers from a
+// caller-supplied client keeps that client's AxiosHeaders class.
+function emptyAxiosHeadersLike(source: AxiosHeadersInstance): AxiosHeadersInstance {
+  if (!(source instanceof axios.AxiosHeaders)) {
+    try {
+      const HeadersClass = (source as { constructor: unknown })
+        .constructor as new () => AxiosHeadersInstance;
+      const headers = new HeadersClass();
+      if (isAxiosHeaders(headers)) return headers;
+    } catch {
+      // Fall back to this build's AxiosHeaders class.
+    }
+  }
+  return new axios.AxiosHeaders();
+}
+
 // Copy diagnostic data only. Live transports, streams and functions are not snapshots.
 function diagnosticSnapshot(
   value: unknown,
@@ -111,10 +147,10 @@ function diagnosticSnapshot(
   if (value instanceof Date) return new Date(value.getTime());
   if (seen.has(value)) return seen.get(value);
   const isArray = Array.isArray(value);
-  const isAxiosHeaders = value instanceof axios.AxiosHeaders;
+  const isHeaders = isAxiosHeaders(value);
   if (
     !isArray &&
-    !isAxiosHeaders &&
+    !isHeaders &&
     ![Object.prototype, null].includes(Object.getPrototypeOf(value) as object | null)
   ) {
     return undefined;
@@ -122,8 +158,8 @@ function diagnosticSnapshot(
   let snapshot: unknown[] | AxiosHeadersInstance | MutableObject;
   if (isArray) {
     snapshot = [];
-  } else if (isAxiosHeaders) {
-    snapshot = new axios.AxiosHeaders();
+  } else if (isHeaders) {
+    snapshot = emptyAxiosHeadersLike(value);
   } else {
     snapshot = {};
   }
@@ -143,7 +179,7 @@ function diagnosticSnapshot(
 }
 
 function stripAuthorization(target: MutableObject | AxiosHeadersInstance): void {
-  if (target instanceof axios.AxiosHeaders) {
+  if (isAxiosHeaders(target)) {
     target.delete('authorization');
   }
   for (const [name, entry] of Object.entries(target)) {
@@ -184,7 +220,7 @@ function requestSnapshot(config: unknown): InternalAxiosRequestConfig | undefine
     !Array.isArray(snapshot.headers)
   ) {
     let headers = snapshot.headers as MutableObject | AxiosHeadersInstance;
-    if (!(headers instanceof axios.AxiosHeaders)) {
+    if (!isAxiosHeaders(headers)) {
       const wrapped = new axios.AxiosHeaders();
       for (const [key, entry] of Object.entries(headers)) {
         Object.defineProperty(wrapped, key, {
