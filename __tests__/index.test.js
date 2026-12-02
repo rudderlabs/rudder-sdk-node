@@ -9,7 +9,7 @@ const { setImmediate: nextTurn, setTimeout } = require('node:timers/promises');
 const { AssertionError } = require('assert');
 const { inspect } = require('node:util');
 
-const Analytics = require('../src/index');
+const Analytics = require('../dist/cjs/index');
 const { version } = require('../package.json');
 
 const { spy, stub } = Sinon;
@@ -614,6 +614,109 @@ test('flush - awaited flush reports failures through event callbacks', async (t)
   t.is(callback.firstCall.firstArg.code, 'ECONNREFUSED');
 });
 
+test('flush - waits for an async errorHandler to finish before resolving', async (t) => {
+  let handlerFinished = false;
+  const client = createUnreachableClient({
+    errorHandler: async () => {
+      await setTimeout(25);
+      handlerFinished = true;
+    },
+  });
+  client.flushed = true;
+  client.track({ event: 'unreachable', userId: 'user-1' });
+
+  t.is(await client.flush(), undefined);
+  t.true(handlerFinished);
+});
+
+test('flush - async errorHandler rejection is caught without an unhandled rejection', async (t) => {
+  const unhandled = recordUnhandledRejections();
+  try {
+    let httpHandlerRejected = false;
+    const httpClient = createUnreachableClient({
+      errorHandler: async () => {
+        await setTimeout(20);
+        httpHandlerRejected = true;
+        throw new Error('async http errorHandler failed');
+      },
+    });
+    httpClient.flushed = true;
+    httpClient.track({ event: 'unreachable', userId: 'user-1' });
+
+    t.is(await httpClient.flush(), undefined);
+    t.true(httpHandlerRejected);
+
+    let pQueueHandlerRejected = false;
+    const pQueueClient = createUnreachableClient({
+      errorHandler: async () => {
+        await setTimeout(20);
+        pQueueHandlerRejected = true;
+        throw new Error('async pQueue errorHandler failed');
+      },
+    });
+    pQueueClient.flushed = true;
+    pQueueClient.pQueue = { add: () => Promise.reject(new Error('redis down')) };
+    pQueueClient.pQueueInitialized = true;
+    pQueueClient.queue = [{ message: 'a', callback: noop }];
+
+    t.is(await pQueueClient.flush(), undefined);
+    t.false(pQueueHandlerRejected);
+
+    await setTimeout(40);
+    t.true(pQueueHandlerRejected);
+    t.deepEqual(unhandled.rejections, []);
+  } finally {
+    unhandled.stop();
+  }
+});
+
+test('flush - allows errorHandler to retry via await client.flush() after a persistent queue failure', async (t) => {
+  const unhandled = recordUnhandledRejections();
+  try {
+    let resolveHandler;
+    let rejectHandler;
+    const handlerSettled = new Promise((resolve, reject) => {
+      resolveHandler = resolve;
+      rejectHandler = reject;
+    });
+
+    const client = createUnreachableClient({
+      flushAt: 10,
+      flushInterval: 10000,
+      errorHandler: async () => {
+        try {
+          resolveHandler(await client.flush());
+        } catch (err) {
+          rejectHandler(err);
+        }
+      },
+    });
+    client.flushed = true;
+    const add = Sinon.stub()
+      .onFirstCall()
+      .rejects(new Error('redis down'))
+      .onSecondCall()
+      .resolves({ id: 'job-2' });
+    client.pQueue = { add };
+    client.pQueueInitialized = true;
+    client.track({ event: 'retry-me', userId: 'user-1' });
+
+    t.is(await client.flush(), undefined);
+    const retriedBatch = await handlerSettled;
+    clearTimeout(client.timer);
+    clearTimeout(client.flushTimer);
+    await setTimeout(20);
+
+    t.is(add.callCount, 2);
+    t.is(client.queue.length, 0);
+    t.is(retriedBatch.batch.length, 1);
+    t.is(retriedBatch.batch[0].event, 'retry-me');
+    t.deepEqual(unhandled.rejections, []);
+  } finally {
+    unhandled.stop();
+  }
+});
+
 test('flush - persistent queue push failure requeues events without an unhandled rejection', async (t) => {
   const unhandled = recordUnhandledRejections();
   try {
@@ -632,6 +735,84 @@ test('flush - persistent queue push failure requeues events without an unhandled
   } finally {
     unhandled.stop();
   }
+});
+
+test('createPersistenceQueue - reports a failed requeue of the active job without an unhandled rejection', async (t) => {
+  const { registerBullLoader } = require('../dist/cjs/load-bull.js');
+  const unhandled = recordUnhandledRejections();
+  const addError = new Error('redis down');
+  const client = createUnreachableClient();
+  const activeJob = {
+    data: client._getDataForPersistenceQueue({ eventData: [], attempts: 1 }),
+    remove: () => Promise.resolve(),
+  };
+  class FakeQueue {
+    isReady() {
+      return Promise.resolve();
+    }
+    getActive() {
+      return Promise.resolve([activeJob]);
+    }
+    add() {
+      return Promise.reject(addError);
+    }
+  }
+  registerBullLoader(() => FakeQueue);
+  try {
+    const callbackError = await new Promise((resolve) => {
+      client.createPersistenceQueue({ redisOpts: {} }, resolve);
+    });
+    await setTimeout(20);
+
+    t.is(callbackError, addError);
+    t.false(client.pQueueInitialized);
+    t.deepEqual(unhandled.rejections, []);
+  } finally {
+    unhandled.stop();
+    registerBullLoader(() => require('bull'));
+  }
+});
+
+test('addPersistentQueueProcessor - handles a persisted job whose request omits auth', async (t) => {
+  const post = Sinon.stub().resolves({ status: 200 });
+  const client = createUnreachableClient({
+    axiosInstance: { post },
+    gzip: false,
+  });
+  let processor;
+  client.pQueue = {
+    on: noop,
+    process: (handler) => {
+      processor = handler;
+    },
+  };
+  client.pJobOpts = {};
+  client.addPersistentQueueProcessor();
+
+  const job = {
+    data: client._getDataForPersistenceQueue({
+      jobId: 'job-no-auth',
+      description: 'job-no-auth',
+      attempts: 0,
+      request: {
+        headers: {},
+        data: { batch: [], timestamp: new Date(), sentAt: new Date() },
+      },
+    }),
+  };
+
+  await new Promise((resolve, reject) => {
+    processor(job, (err) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  });
+
+  t.true(post.calledOnce);
+  t.is(post.firstCall.args[2].auth, undefined);
 });
 
 test('flush - time out if configured', async (t) => {
