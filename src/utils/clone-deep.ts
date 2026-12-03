@@ -1,4 +1,8 @@
 const objectToString = Object.prototype.toString;
+const getRegExpSource = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!;
+const getRegExpFlags = Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags')!.get!;
+
+type AnyConstructor<R = unknown> = new (...args: unknown[]) => R;
 
 type TypedArrayConstructor = new (
   buffer: ArrayBufferLike,
@@ -91,67 +95,157 @@ function finalizeClone<T>(
   return cloned as T;
 }
 
-function viewLength(view: ArrayBufferView, tag: string): number {
-  return tag === '[object DataView]'
-    ? view.byteLength
-    : (view as unknown as { length: number }).length;
+const BOXED_PRIMITIVES: Readonly<
+  Record<string, { Ctor: new (value: never) => object; skipIndexes?: boolean } | undefined>
+> = {
+  '[object Number]': { Ctor: Number },
+  '[object Boolean]': { Ctor: Boolean },
+  '[object String]': { Ctor: String, skipIndexes: true },
+};
+
+function constructWithOwnCtor<R extends object>(
+  prototype: object | null,
+  args: readonly unknown[],
+  validate: (candidate: unknown) => candidate is R,
+  fallback: () => R,
+): R {
+  const candidateCtor = (prototype as { constructor?: unknown } | null)?.constructor as
+    AnyConstructor | undefined;
+  if (typeof candidateCtor === 'function') {
+    try {
+      const candidate = new candidateCtor(...args);
+      if (validate(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // Fall back when a subclass constructor rejects standard args.
+    }
+  }
+  return fallback();
 }
 
-function hasSameLayout(candidate: unknown, view: ArrayBufferView, tag: string): boolean {
-  return (
-    ArrayBuffer.isView(candidate) &&
-    objectToString.call(candidate) === tag &&
-    candidate.byteOffset === view.byteOffset &&
-    candidate.byteLength === view.byteLength &&
-    candidate.buffer.byteLength === view.buffer.byteLength
+function cloneDate(source: object, prototype: object | null): Date {
+  const time = Date.prototype.getTime.call(source);
+  return constructWithOwnCtor(
+    prototype,
+    [time],
+    (candidate): candidate is Date => {
+      if (objectToString.call(candidate) !== '[object Date]') {
+        return false;
+      }
+      if (!Object.is(Date.prototype.getTime.call(candidate), time)) {
+        Date.prototype.setTime.call(candidate, time);
+      }
+      return true;
+    },
+    () => new Date(time),
+  );
+}
+
+function cloneRegExp(source: RegExp, prototype: object | null): RegExp {
+  const pattern = getRegExpSource.call(source) as string;
+  const flags = getRegExpFlags.call(source) as string;
+  const cloned = constructWithOwnCtor(
+    prototype,
+    [pattern, flags],
+    (candidate): candidate is RegExp =>
+      objectToString.call(candidate) === '[object RegExp]' &&
+      getRegExpSource.call(candidate) === pattern &&
+      getRegExpFlags.call(candidate) === flags,
+    () => new RegExp(pattern, flags),
+  );
+  cloned.lastIndex = source.lastIndex;
+  return cloned;
+}
+
+function cloneArrayBuffer(source: ArrayBuffer): ArrayBuffer {
+  try {
+    return ArrayBuffer.prototype.slice.call(source, 0);
+  } catch {
+    const cloned = new ArrayBuffer(source.byteLength);
+    new Uint8Array(cloned).set(new Uint8Array(source));
+    return cloned;
+  }
+}
+
+function cloneArrayShell(source: unknown[], prototype: object | null): unknown[] {
+  if (prototype === Array.prototype) {
+    return [];
+  }
+  const cloned = constructWithOwnCtor(
+    prototype,
+    [source.length],
+    (candidate): candidate is unknown[] => Array.isArray(candidate),
+    () => [],
+  );
+  cloned.length = 0;
+  return cloned;
+}
+
+function cloneCollection<C extends Map<unknown, unknown> | Set<unknown>>(
+  prototype: object | null,
+  tag: string,
+  BuiltInCtor: new () => C,
+): C {
+  return constructWithOwnCtor(
+    prototype,
+    [],
+    (candidate): candidate is C => {
+      if (objectToString.call(candidate) !== tag) {
+        return false;
+      }
+      (BuiltInCtor.prototype as C).clear.call(candidate);
+      return true;
+    },
+    () => new BuiltInCtor(),
+  );
+}
+
+function cloneArrayBufferView(
+  view: ArrayBufferView,
+  tag: string,
+  prototype: object | null,
+): ArrayBufferView {
+  if (Buffer.isBuffer(view)) {
+    return Buffer.from(view);
+  }
+  const clonedBuffer =
+    objectToString.call(view.buffer) === '[object ArrayBuffer]'
+      ? cloneArrayBuffer(view.buffer as ArrayBuffer)
+      : view.buffer.slice(0);
+  const length =
+    tag === '[object DataView]' ? view.byteLength : (view as unknown as { length: number }).length;
+  return constructWithOwnCtor(
+    prototype,
+    [clonedBuffer, view.byteOffset, length],
+    (candidate): candidate is ArrayBufferView => {
+      if (
+        !ArrayBuffer.isView(candidate) ||
+        objectToString.call(candidate) !== tag ||
+        candidate.byteOffset !== view.byteOffset ||
+        candidate.byteLength !== view.byteLength ||
+        candidate.buffer.byteLength !== view.buffer.byteLength
+      ) {
+        return false;
+      }
+      const sourceBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+      const candidateBytes = new Uint8Array(
+        candidate.buffer,
+        candidate.byteOffset,
+        candidate.byteLength,
+      );
+      return Buffer.compare(sourceBytes, candidateBytes) === 0;
+    },
+    () => {
+      const BuiltInCtor = tag === '[object DataView]' ? DataView : TYPED_ARRAY_CONSTRUCTORS[tag];
+      return BuiltInCtor ? new BuiltInCtor(clonedBuffer, view.byteOffset, length) : view;
+    },
   );
 }
 
 /**
- * Clones a TypedArray or DataView with a copy of its whole backing buffer, so the clone keeps
- * the byte offset, the view length, and the bytes outside the view. Buffers copy only their
- * visible bytes.
- */
-function cloneArrayBufferView(view: ArrayBufferView, tag: string): ArrayBufferView {
-  if (Buffer.isBuffer(view)) {
-    return Buffer.from(view);
-  }
-  const clonedBuffer = view.buffer.slice(0);
-  const length = viewLength(view, tag);
-  const candidateCtor = view.constructor as TypedArrayConstructor | undefined;
-  if (typeof candidateCtor === 'function') {
-    try {
-      const candidate = new candidateCtor(clonedBuffer, view.byteOffset, length);
-      if (hasSameLayout(candidate, view, tag)) {
-        const sourceBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-        const candidateBytes = new Uint8Array(
-          candidate.buffer,
-          candidate.byteOffset,
-          candidate.byteLength,
-        );
-        if (Buffer.compare(sourceBytes, candidateBytes) === 0) {
-          return candidate;
-        }
-      }
-    } catch {
-      // Fall back to the built-in constructor when a custom subclass constructor
-      // does not accept (buffer, byteOffset, length) arguments.
-    }
-  }
-  if (tag === '[object DataView]') {
-    return new DataView(clonedBuffer, view.byteOffset, length);
-  }
-  const BuiltInTypedArrayCtor = TYPED_ARRAY_CONSTRUCTORS[tag];
-  if (BuiltInTypedArrayCtor) {
-    return new BuiltInTypedArrayCtor(clonedBuffer, view.byteOffset, length);
-  }
-  return view;
-}
-
-/**
- * Recursively clones plain data, arrays, Dates (including cross-realm Dates and Date subclasses),
- * boxed primitives, Buffers, TypedArrays, RegExps, Maps, Sets, and objects while preserving
- * circular references and functions.
+ * Recursively clones plain data and built-in types while preserving prototypes, private fields,
+ * circular references, and functions.
  */
 export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new WeakMap()): T {
   if (value === null || typeof value !== 'object') {
@@ -166,49 +260,42 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
   const prototype = Object.getPrototypeOf(value) as object | null;
 
   if (tag === '[object Date]') {
-    return finalizeClone(value, new Date(Date.prototype.getTime.call(value)), prototype, seen);
+    return finalizeClone(value, cloneDate(value, prototype), prototype, seen);
   }
 
   if (tag === '[object RegExp]') {
-    const sourceRegExp = value as unknown as RegExp;
-    const cloned = new RegExp(sourceRegExp.source, sourceRegExp.flags);
-    cloned.lastIndex = sourceRegExp.lastIndex;
-    return finalizeClone(value, cloned, prototype, seen);
-  }
-
-  if (tag === '[object Number]') {
-    return finalizeClone(value, new Number(Number.prototype.valueOf.call(value)), prototype, seen);
-  }
-
-  if (tag === '[object Boolean]') {
     return finalizeClone(
       value,
-      new Boolean(Boolean.prototype.valueOf.call(value)),
+      cloneRegExp(value as unknown as RegExp, prototype),
       prototype,
       seen,
     );
   }
 
-  if (tag === '[object String]') {
-    return finalizeClone(
-      value,
-      new String(String.prototype.valueOf.call(value)),
+  const boxed = BOXED_PRIMITIVES[tag];
+  if (boxed) {
+    const primitive = boxed.Ctor.prototype.valueOf.call(value);
+    const cloned = constructWithOwnCtor(
       prototype,
-      seen,
-      true,
+      [primitive],
+      (candidate): candidate is object =>
+        objectToString.call(candidate) === tag &&
+        Object.is(boxed.Ctor.prototype.valueOf.call(candidate), primitive),
+      () => new boxed.Ctor(primitive as never),
     );
+    return finalizeClone(value, cloned, prototype, seen, boxed.skipIndexes);
   }
 
   if (ArrayBuffer.isView(value)) {
-    return finalizeClone(value, cloneArrayBufferView(value, tag), prototype, seen, true);
+    return finalizeClone(value, cloneArrayBufferView(value, tag, prototype), prototype, seen, true);
   }
 
   if (tag === '[object ArrayBuffer]') {
-    return finalizeClone(value, ArrayBuffer.prototype.slice.call(value, 0), prototype, seen);
+    return finalizeClone(value, cloneArrayBuffer(value as unknown as ArrayBuffer), prototype, seen);
   }
 
   if (Array.isArray(value)) {
-    const cloned = prepareClone(value, [] as unknown[], prototype, seen);
+    const cloned = prepareClone(value, cloneArrayShell(value, prototype), prototype, seen);
     for (const [index, entry] of value.entries()) {
       cloned[index] = cloneDeep(entry, seen);
     }
@@ -217,7 +304,7 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
   }
 
   if (tag === '[object Map]') {
-    const cloned = prepareClone(value, new Map<unknown, unknown>(), prototype, seen);
+    const cloned = prepareClone(value, cloneCollection(prototype, tag, Map), prototype, seen);
     for (const [key, entry] of Map.prototype.entries.call(value)) {
       cloned.set(cloneDeep(key, seen), cloneDeep(entry, seen));
     }
@@ -226,7 +313,7 @@ export function cloneDeep<T>(value: T, seen: WeakMap<object, unknown> = new Weak
   }
 
   if (tag === '[object Set]') {
-    const cloned = prepareClone(value, new Set<unknown>(), prototype, seen);
+    const cloned = prepareClone(value, cloneCollection(prototype, tag, Set), prototype, seen);
     for (const entry of Set.prototype.values.call(value)) {
       cloned.add(cloneDeep(entry, seen));
     }
