@@ -1944,3 +1944,327 @@ test('flush - preserves own toJSON serializers on Maps, Sets, TypedArrays, DataV
     await new Promise((resolve) => captureServer.close(resolve));
   }
 });
+
+test('flush - delivers Map, Set, Date, and other built-in subclasses with private fields', async (t) => {
+  const receivedBodies = [];
+  const captureServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+
+  await new Promise((resolve) => captureServer.listen(0, '127.0.0.1', resolve));
+  const { port: capturePort } = captureServer.address();
+
+  try {
+    const client = new Analytics('key', {
+      dataPlaneUrl: `http://127.0.0.1:${capturePort}`,
+      gzip: false,
+      flushAt: 10,
+      flushInterval: 60_000,
+      logLevel: 'error',
+      retryCount: 0,
+    });
+    createdClients.push(client);
+    client.flushed = true;
+
+    class PrivateMap extends Map {
+      #namespace = 'billing';
+
+      toJSON() {
+        return { namespace: this.#namespace, entries: Object.fromEntries(this) };
+      }
+    }
+
+    class PrivateSet extends Set {
+      #kind = 'roles';
+
+      toJSON() {
+        return { kind: this.#kind, values: Array.from(this) };
+      }
+    }
+
+    class PrivateDate extends Date {
+      #zone = 'UTC';
+
+      toJSON() {
+        return `${this.toISOString()}[${this.#zone}]`;
+      }
+    }
+
+    class PrivateRegExp extends RegExp {
+      #label = 'route';
+
+      toJSON() {
+        return { label: this.#label, source: this.source, flags: this.flags };
+      }
+    }
+
+    class PrivateList extends Array {
+      #unit = 'ms';
+
+      toJSON() {
+        return { unit: this.#unit, values: [...this] };
+      }
+    }
+
+    class PrivateNumber extends Number {
+      #currency = 'USD';
+
+      toJSON() {
+        return { value: this.valueOf(), currency: this.#currency };
+      }
+    }
+
+    class PrivateBoolean extends Boolean {
+      #flag = 'beta';
+
+      toJSON() {
+        return { value: this.valueOf(), flag: this.#flag };
+      }
+    }
+
+    class PrivateString extends String {
+      #kind = 'handle';
+
+      toJSON() {
+        return { value: this.valueOf(), kind: this.#kind };
+      }
+    }
+
+    const eventTimestamp = new PrivateDate('2026-12-03T04:00:00.000Z');
+    const privateMap = new PrivateMap([['plan', 'pro']]);
+    const privateSet = new PrivateSet(['read', 'write']);
+    const privateDate = new PrivateDate('2026-12-03T05:00:00.000Z');
+    const privateRegExp = new PrivateRegExp('^/v1', 'i');
+    const privateList = new PrivateList(12, 24);
+    const privateNumber = new PrivateNumber(99);
+    const privateBoolean = new PrivateBoolean(true);
+    const privateString = new PrivateString('rudder');
+
+    t.notThrows(() => {
+      client.track({
+        userId: 'user-private-fields',
+        event: 'Private Subclasses',
+        timestamp: eventTimestamp,
+        properties: {
+          privateMap,
+          privateSet,
+          privateDate,
+          privateRegExp,
+          privateList,
+          privateNumber,
+          privateBoolean,
+          privateString,
+        },
+      });
+    });
+
+    await client.flush();
+
+    t.is(receivedBodies.length, 1);
+    t.is(receivedBodies[0].batch[0].timestamp, '2026-12-03T04:00:00.000Z[UTC]');
+    t.deepEqual(receivedBodies[0].batch[0].properties, {
+      privateMap: { namespace: 'billing', entries: { plan: 'pro' } },
+      privateSet: { kind: 'roles', values: ['read', 'write'] },
+      privateDate: '2026-12-03T05:00:00.000Z[UTC]',
+      privateRegExp: { label: 'route', source: '^\\/v1', flags: 'i' },
+      privateList: { unit: 'ms', values: [12, 24] },
+      privateNumber: { value: 99, currency: 'USD' },
+      privateBoolean: { value: true, flag: 'beta' },
+      privateString: { value: 'rudder', kind: 'handle' },
+    });
+  } finally {
+    await new Promise((resolve) => captureServer.close(resolve));
+  }
+});
+
+test('flush - preserves caller state and payloads for cached, read-only, frozen, copy-ctor, species, and deleted-field subclasses', async (t) => {
+  const receivedBodies = [];
+  const captureServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+
+  await new Promise((resolve) => captureServer.listen(0, '127.0.0.1', resolve));
+  const { port: capturePort } = captureServer.address();
+
+  try {
+    const client = new Analytics('key', {
+      dataPlaneUrl: `http://127.0.0.1:${capturePort}`,
+      gzip: false,
+      flushAt: 10,
+      flushInterval: 60_000,
+      logLevel: 'error',
+      retryCount: 0,
+    });
+    createdClients.push(client);
+    client.flushed = true;
+
+    let cachedMapInstance;
+    class CachedMap extends Map {
+      constructor(entries) {
+        super(entries);
+        if (cachedMapInstance) {
+          return cachedMapInstance;
+        }
+        cachedMapInstance = this;
+      }
+
+      toJSON() {
+        return Object.fromEntries(this);
+      }
+    }
+    const cachedMap = new CachedMap([['region', 'eu']]);
+
+    class CountingMap extends Map {
+      #count = 0;
+
+      constructor(entries = [['seed', 0]]) {
+        super();
+        for (const [key, value] of entries) {
+          this.set(key, value);
+        }
+      }
+
+      set(key, value) {
+        if (!this.has(key)) {
+          this.#count += 1;
+        }
+        return super.set(key, value);
+      }
+
+      clear() {
+        this.#count = 0;
+        super.clear();
+      }
+
+      toJSON() {
+        return { size: this.size, count: this.#count };
+      }
+    }
+    const countingMap = new CountingMap([['plan', 'pro']]);
+
+    class ReadOnlyMap extends Map {
+      #locked = false;
+
+      constructor(entries) {
+        super();
+        if (entries) {
+          for (const [key, value] of entries) {
+            super.set(key, value);
+          }
+        }
+        this.#locked = true;
+      }
+
+      set(key, value) {
+        if (this.#locked) {
+          throw new Error('read-only map');
+        }
+        return super.set(key, value);
+      }
+
+      toJSON() {
+        return Object.fromEntries(this);
+      }
+    }
+    const readOnlyMap = new ReadOnlyMap([['tier', 'enterprise']]);
+
+    class Money extends Number {
+      #currency;
+
+      constructor(amount, currency = 'USD') {
+        super(amount);
+        this.#currency = amount instanceof Money ? amount.#currency : currency;
+      }
+
+      toJSON() {
+        return `${this.#currency} ${this.valueOf()}`;
+      }
+    }
+    const price = new Money(12, 'EUR');
+
+    class RouteMatcher extends RegExp {
+      #kind = 'route';
+      #raw;
+
+      constructor(raw, flags) {
+        super(`^${raw}$`, flags);
+        this.#raw = raw;
+      }
+
+      get source() {
+        return this.#raw;
+      }
+
+      toJSON() {
+        return { kind: this.#kind, raw: this.#raw };
+      }
+    }
+    const route = new RouteMatcher('users', '');
+
+    class SpeciesBuffer extends ArrayBuffer {
+      #label = 'frame';
+
+      static get [Symbol.species]() {
+        return ArrayBuffer;
+      }
+
+      toJSON() {
+        return [this.#label, ...new Uint8Array(this)];
+      }
+    }
+    const frame = new SpeciesBuffer(2);
+    new Uint8Array(frame).set([8, 9]);
+
+    class RegionMap extends Map {
+      region = 'us';
+
+      toJSON() {
+        return { ...this, ...Object.fromEntries(this) };
+      }
+    }
+    const regionMap = new RegionMap([['plan', 'pro']]);
+    delete regionMap.region;
+
+    client.track({
+      userId: 'user-edge-subclasses',
+      event: 'Edge Subclasses',
+      properties: {
+        cachedMap,
+        countingMap,
+        readOnlyMap,
+        price,
+        route,
+        frame,
+        regionMap,
+      },
+    });
+
+    await client.flush();
+
+    t.deepEqual(Object.fromEntries(cachedMap), { region: 'eu' });
+    t.is(receivedBodies.length, 1);
+    t.deepEqual(receivedBodies[0].batch[0].properties, {
+      cachedMap: { region: 'eu' },
+      countingMap: { size: 1, count: 1 },
+      readOnlyMap: { tier: 'enterprise' },
+      price: 'EUR 12',
+      route: { kind: 'route', raw: 'users' },
+      frame: ['frame', 8, 9],
+      regionMap: { plan: 'pro' },
+    });
+  } finally {
+    await new Promise((resolve) => captureServer.close(resolve));
+  }
+});
