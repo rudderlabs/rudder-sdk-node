@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file. See [Conventional Commits](https://www.conventionalcommits.org) for commit guidelines.
 
+## [3.1.2](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.1...v3.1.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** remove vulnerable zod browser-timing dependency chain ([#527](https://github.com/rudderlabs/rudder-sdk-node/issues/527)) ([19278b5](https://github.com/rudderlabs/rudder-sdk-node/commit/19278b5d90a411f736007495b5dc568b2ab59d9d))
+* include sentat in the event size check ([#525](https://github.com/rudderlabs/rudder-sdk-node/issues/525)) ([2ae6a79](https://github.com/rudderlabs/rudder-sdk-node/commit/2ae6a7979b43f27c662383dd0a37839562800faa))
+* report full queue drops to event callbacks ([#524](https://github.com/rudderlabs/rudder-sdk-node/issues/524)) ([752031d](https://github.com/rudderlabs/rudder-sdk-node/commit/752031d5ada57e4782e70088792659298d144d00))
+
+
+### Miscellaneous
+
+* **deps-dev:** bump cross-spawn from 7.0.6 to 7.1.2 ([#539](https://github.com/rudderlabs/rudder-sdk-node/issues/539)) ([e25132e](https://github.com/rudderlabs/rudder-sdk-node/commit/e25132ef08e7054904c76080534c3a8f2c74f6d9))
+* **deps-dev:** bump tmp to 0.2.7 ([#526](https://github.com/rudderlabs/rudder-sdk-node/issues/526)) ([dd34e87](https://github.com/rudderlabs/rudder-sdk-node/commit/dd34e87c1efb3d879e8c3df49f5ede891f6991ff))
+* **deps-dev:** override get-uri basic-ftp to 6.2.4 ([#522](https://github.com/rudderlabs/rudder-sdk-node/issues/522)) ([94a6c98](https://github.com/rudderlabs/rudder-sdk-node/commit/94a6c98eb37909ee31c392309bc15c8aa4f9b460))
+* **deps-dev:** resolve minimatch alert [#268](https://github.com/rudderlabs/rudder-sdk-node/issues/268) in root lockfile ([#533](https://github.com/rudderlabs/rudder-sdk-node/issues/533)) ([a50e0f3](https://github.com/rudderlabs/rudder-sdk-node/commit/a50e0f3aa0dbdad3f20507b3b00089732d2232e7))
+* **deps-dev:** upgrade development-tool glob to 14.0.6 ([#530](https://github.com/rudderlabs/rudder-sdk-node/issues/530)) ([ee518da](https://github.com/rudderlabs/rudder-sdk-node/commit/ee518da179b65caed997a1122c624273fac55b3d))
+* **deps:** override tar to 8.0.2 ([#538](https://github.com/rudderlabs/rudder-sdk-node/issues/538)) ([d175ed2](https://github.com/rudderlabs/rudder-sdk-node/commit/d175ed2627e2c23b5bb0dbeb9a823035683c0709))
+* **deps:** resolve uuid alert [#179](https://github.com/rudderlabs/rudder-sdk-node/issues/179) in root lockfile ([#528](https://github.com/rudderlabs/rudder-sdk-node/issues/528)) ([ab6dd6a](https://github.com/rudderlabs/rudder-sdk-node/commit/ab6dd6ace56bfa30056bea1ab588983806edc260))
+* enforce a minimum unit test coverage ([#520](https://github.com/rudderlabs/rudder-sdk-node/issues/520)) ([a3cc1fa](https://github.com/rudderlabs/rudder-sdk-node/commit/a3cc1fa271c454e90ad8b4dbb57efd076b37fa61))
+* **examples:** override bull uuid to 11.1.1 in sample-app ([#532](https://github.com/rudderlabs/rudder-sdk-node/issues/532)) ([e8c7472](https://github.com/rudderlabs/rudder-sdk-node/commit/e8c747287e6dd9a76f45c1a4fd72560c72f0fe2a))
+* **examples:** override vulnerable bull uuid in async-flush ([#531](https://github.com/rudderlabs/rudder-sdk-node/issues/531)) ([d4dcce5](https://github.com/rudderlabs/rudder-sdk-node/commit/d4dcce5421f4af2a06a1176822b7cf905cc265a9))
+* **examples:** resolve custom-axios uuid alert ([#529](https://github.com/rudderlabs/rudder-sdk-node/issues/529)) ([bf7a774](https://github.com/rudderlabs/rudder-sdk-node/commit/bf7a7746445655a46d8bac3478318878fc0b9401))
+* update e2e action pin ([#523](https://github.com/rudderlabs/rudder-sdk-node/issues/523)) ([5a4e7dc](https://github.com/rudderlabs/rudder-sdk-node/commit/5a4e7dc04667d695faf58e4c4236f81909271658))
+
 ## [3.1.1](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.0...v3.1.1) (2026-11-05)
 
 
