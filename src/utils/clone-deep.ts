@@ -58,27 +58,40 @@ function ownEnumerableKeys(target: object): PropertyKey[] {
   ];
 }
 
+function isSkippedIndexKey(key: PropertyKey, skipExistingIndexes: boolean): boolean {
+  return skipExistingIndexes && typeof key === 'string' && INDEX_KEY.test(key);
+}
+
+function removeExtraOwnProperties(
+  source: object,
+  target: object,
+  skipExistingIndexes: boolean,
+): void {
+  const targetRecord = target as Record<PropertyKey, unknown>;
+  for (const key of ownEnumerableKeys(target)) {
+    if (
+      !hasOwnProperty.call(source, key) &&
+      !isSkippedIndexKey(key, skipExistingIndexes) &&
+      getOwnPropertyDescriptor(target, key)?.configurable
+    ) {
+      delete targetRecord[key];
+    }
+  }
+}
+
 function copyOwnEnumerableProperties(
   source: object,
   target: object,
   seen: WeakMap<object, unknown>,
   skipExistingIndexes: boolean = false,
 ): void {
-  const targetRecord = target as Record<PropertyKey, unknown>;
-  for (const key of ownEnumerableKeys(target)) {
-    if (
-      !hasOwnProperty.call(source, key) &&
-      !(skipExistingIndexes && typeof key === 'string' && INDEX_KEY.test(key)) &&
-      getOwnPropertyDescriptor(target, key)?.configurable
-    ) {
-      delete targetRecord[key];
-    }
-  }
+  removeExtraOwnProperties(source, target, skipExistingIndexes);
 
+  const targetRecord = target as Record<PropertyKey, unknown>;
   const sourceRecord = source as Record<PropertyKey, unknown>;
   for (const key of ownEnumerableKeys(source)) {
     const existing = getOwnPropertyDescriptor(target, key);
-    if (skipExistingIndexes && existing && typeof key === 'string' && INDEX_KEY.test(key)) {
+    if (existing && isSkippedIndexKey(key, skipExistingIndexes)) {
       continue;
     }
     const copy = cloneDeep(sourceRecord[key], seen);
@@ -125,6 +138,18 @@ function finalizeClone<T>(
   return cloned as T;
 }
 
+function getPrototypeConstructor(prototype: object | null): AnyConstructor | undefined {
+  if (prototype === null) {
+    return undefined;
+  }
+  try {
+    const ctor = (prototype as { constructor?: unknown }).constructor;
+    return typeof ctor === 'function' ? (ctor as AnyConstructor) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function constructWithOwnCtor<R extends object>(
   source: object,
   prototype: object | null,
@@ -132,24 +157,18 @@ function constructWithOwnCtor<R extends object>(
   validate: (candidate: unknown) => candidate is R,
   fallback: () => R,
 ): R {
-  if (prototype !== null) {
+  const Ctor = getPrototypeConstructor(prototype);
+  if (!Ctor) {
+    return fallback();
+  }
+  for (const args of argSets) {
     try {
-      const Ctor = (prototype as { constructor?: unknown }).constructor as
-        AnyConstructor | undefined;
-      if (typeof Ctor === 'function') {
-        for (const args of argSets) {
-          try {
-            const candidate = new Ctor(...args);
-            if (candidate !== source && validate(candidate)) {
-              return candidate;
-            }
-          } catch {
-            // Try next argument shape or fall back.
-          }
-        }
+      const candidate = new Ctor(...args);
+      if (candidate !== source && validate(candidate)) {
+        return candidate;
       }
     } catch {
-      // Fall back when reading prototype.constructor throws.
+      // Try next argument shape or fall back.
     }
   }
   return fallback();
@@ -337,6 +356,17 @@ function cloneCollection(
   return cloned;
 }
 
+function getBuiltInViewConstructor(tag: string): TypedArrayConstructor | undefined {
+  if (tag === '[object DataView]') {
+    return DataView;
+  }
+  const name = tag.slice(8, -1);
+  if (!TYPED_ARRAY_NAMES.has(name)) {
+    return undefined;
+  }
+  return (globalThis as unknown as Record<string, TypedArrayConstructor | undefined>)[name];
+}
+
 function cloneArrayBufferView(
   view: ArrayBufferView,
   tag: string,
@@ -374,13 +404,7 @@ function cloneArrayBufferView(
       );
     },
     () => {
-      const name = tag.slice(8, -1);
-      const BuiltInCtor =
-        tag === '[object DataView]'
-          ? DataView
-          : TYPED_ARRAY_NAMES.has(name)
-            ? (globalThis as unknown as Record<string, TypedArrayConstructor | undefined>)[name]
-            : undefined;
+      const BuiltInCtor = getBuiltInViewConstructor(tag);
       return BuiltInCtor ? new BuiltInCtor(clonedBuffer, byteOffset, length) : view;
     },
   );
