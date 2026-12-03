@@ -232,15 +232,22 @@ function cloneRegExp(source: RegExp, prototype: object | null): RegExp {
   );
 }
 
+function getIntrinsicBufferByteLength(buffer: ArrayBufferLike): number {
+  return objectToString.call(buffer) === '[object ArrayBuffer]'
+    ? (getArrayBufferByteLength.call(buffer) as number)
+    : buffer.byteLength;
+}
+
 function cloneArrayBuffer(source: ArrayBuffer, prototype: object | null): ArrayBuffer {
+  const byteLength = getArrayBufferByteLength.call(source) as number;
   const cloned = constructWithOwnCtor(
     source,
     prototype,
-    [[source.byteLength]],
+    [[byteLength]],
     (candidate): candidate is ArrayBuffer =>
       objectToString.call(candidate) === '[object ArrayBuffer]' &&
-      getArrayBufferByteLength.call(candidate) === source.byteLength,
-    () => new ArrayBuffer(source.byteLength),
+      getArrayBufferByteLength.call(candidate) === byteLength,
+    () => new ArrayBuffer(byteLength),
   );
   new Uint8Array(cloned).set(new Uint8Array(source));
   return cloned;
@@ -305,7 +312,7 @@ function cloneCollection(
     }
   };
 
-  let cloned = prepareClone(
+  const cloned = prepareClone(
     source,
     constructWithOwnCtor(
       source,
@@ -326,31 +333,19 @@ function cloneCollection(
     prototype,
     seen,
   );
-  try {
-    for (const item of rawEntries) {
-      addItem(cloned, cloneItem(item), false);
+  let useIntrinsic = false;
+  for (const item of rawEntries) {
+    const clonedItem = cloneItem(item);
+    if (useIntrinsic) {
+      addItem(cloned, clonedItem, true);
+      continue;
     }
-  } catch {
-    const clonedItems = rawEntries.map(cloneItem);
-    cloned = prepareClone(
-      source,
-      constructWithOwnCtor(
-        source,
-        prototype,
-        [[clonedItems]],
-        (candidate): candidate is Map<unknown, unknown> | Set<unknown> =>
-          objectToString.call(candidate) === tag && getSize.call(candidate) === rawEntries.length,
-        () => {
-          const fallback = prepareClone(source, new Ctor(), prototype, seen);
-          for (const item of rawEntries) {
-            addItem(fallback, cloneItem(item), true);
-          }
-          return fallback;
-        },
-      ),
-      prototype,
-      seen,
-    );
+    try {
+      addItem(cloned, clonedItem, false);
+    } catch {
+      useIntrinsic = true;
+      addItem(cloned, clonedItem, true);
+    }
   }
   copyOwnEnumerableProperties(source, cloned, seen);
   return cloned;
@@ -392,7 +387,7 @@ function cloneArrayBufferView(
         objectToString.call(candidate) !== tag ||
         candidate.byteOffset !== byteOffset ||
         candidate.byteLength !== byteLength ||
-        candidate.buffer.byteLength !== buffer.byteLength
+        getIntrinsicBufferByteLength(candidate.buffer) !== getIntrinsicBufferByteLength(buffer)
       ) {
         return false;
       }

@@ -1105,3 +1105,102 @@ test('cloneDeep handles cached, counting, read-only, frozen, copy-ctor, species,
   t.deepEqual(JSON.parse(JSON.stringify(cloned.regionMap)), { plan: 'pro' });
   t.is(cloned.throwingCtorDate.toISOString(), '2026-12-03T06:00:00.000Z');
 });
+
+test('cloneDeep uses intrinsic ArrayBuffer byteLength and preserves circular identity in read-only collections', (t) => {
+  class MaskedLengthBuffer extends ArrayBuffer {
+    #tag = 'masked';
+
+    get byteLength() {
+      return 1;
+    }
+
+    getTag() {
+      return this.#tag;
+    }
+  }
+  const maskedBuf = new MaskedLengthBuffer(4);
+  new Uint8Array(maskedBuf).set([11, 22, 33, 44]);
+
+  class ReadOnlyCircularMap extends Map {
+    #locked = false;
+    #tag = 'ro-cycle-map';
+
+    constructor(entries) {
+      super();
+      if (entries) {
+        for (const [k, v] of entries) {
+          super.set(k, v);
+        }
+      }
+      this.#locked = true;
+    }
+
+    set(key, value) {
+      if (this.#locked) {
+        throw new Error('read-only map');
+      }
+      return super.set(key, value);
+    }
+
+    getTag() {
+      return this.#tag;
+    }
+  }
+  const mapChild = { name: 'child' };
+  const roCircularMap = new ReadOnlyCircularMap([['child', mapChild]]);
+  mapChild.owner = roCircularMap;
+
+  class ReadOnlyCircularSet extends Set {
+    #locked = false;
+    #tag = 'ro-cycle-set';
+
+    constructor(values) {
+      super();
+      if (values) {
+        for (const v of values) {
+          super.add(v);
+        }
+      }
+      this.#locked = true;
+    }
+
+    add(value) {
+      if (this.#locked) {
+        throw new Error('read-only set');
+      }
+      return super.add(value);
+    }
+
+    getTag() {
+      return this.#tag;
+    }
+  }
+  const setChild = { name: 'set-child' };
+  const roCircularSet = new ReadOnlyCircularSet([setChild]);
+  setChild.owner = roCircularSet;
+
+  const cloned = cloneDeep({ maskedBuf, roCircularMap, roCircularSet });
+
+  t.not(cloned.maskedBuf, maskedBuf);
+  t.true(cloned.maskedBuf instanceof MaskedLengthBuffer);
+  t.is(cloned.maskedBuf.getTag(), 'masked');
+  t.deepEqual(Array.from(new Uint8Array(cloned.maskedBuf)), [11, 22, 33, 44]);
+
+  t.not(cloned.roCircularMap, roCircularMap);
+  t.true(cloned.roCircularMap instanceof ReadOnlyCircularMap);
+  t.is(cloned.roCircularMap.getTag(), 'ro-cycle-map');
+  t.is(cloned.roCircularMap.size, 1);
+  const clonedMapChild = cloned.roCircularMap.get('child');
+  t.not(clonedMapChild, mapChild);
+  t.is(clonedMapChild.owner, cloned.roCircularMap);
+  t.throws(() => cloned.roCircularMap.set('extra', 1), { message: 'read-only map' });
+
+  t.not(cloned.roCircularSet, roCircularSet);
+  t.true(cloned.roCircularSet instanceof ReadOnlyCircularSet);
+  t.is(cloned.roCircularSet.getTag(), 'ro-cycle-set');
+  t.is(cloned.roCircularSet.size, 1);
+  const [clonedSetChild] = Array.from(cloned.roCircularSet);
+  t.not(clonedSetChild, setChild);
+  t.is(clonedSetChild.owner, cloned.roCircularSet);
+  t.throws(() => cloned.roCircularSet.add('extra'), { message: 'read-only set' });
+});
