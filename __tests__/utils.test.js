@@ -804,3 +804,304 @@ test('cloneDeep handles zero-arg, pre-populated, strict, and spoofed built-in co
   t.is(cloned.spoofedMap.get('k'), 'v');
   t.deepEqual(Array.from(cloned.spoofedSet), ['v']);
 });
+
+test('cloneDeep handles cached, counting, read-only, frozen, copy-ctor, species, deleted-field, and throwing-ctor subclasses', (t) => {
+  let cachedMapInstance;
+  class CachedMap extends Map {
+    constructor(entries) {
+      super(entries);
+      if (cachedMapInstance) {
+        return cachedMapInstance;
+      }
+      cachedMapInstance = this;
+    }
+  }
+  const cachedMap = new CachedMap([['region', 'eu']]);
+
+  let cachedArrayInstance;
+  class CachedArray extends Array {
+    constructor(...items) {
+      super(...items);
+      if (cachedArrayInstance) {
+        return cachedArrayInstance;
+      }
+      cachedArrayInstance = this;
+    }
+  }
+  const cachedArray = new CachedArray('a', 'b');
+
+  class CountingMap extends Map {
+    #count = 0;
+
+    constructor(entries = [['seed', 0]]) {
+      super();
+      for (const [key, value] of entries) {
+        this.set(key, value);
+      }
+    }
+
+    set(key, value) {
+      if (!this.has(key)) {
+        this.#count += 1;
+      }
+      return super.set(key, value);
+    }
+
+    clear() {
+      this.#count = 0;
+      super.clear();
+    }
+
+    toJSON() {
+      return { size: this.size, count: this.#count };
+    }
+  }
+  const countingMap = new CountingMap([['plan', 'pro']]);
+
+  class ReadOnlyMap extends Map {
+    #locked = false;
+    #tag = 'ro-map';
+
+    constructor(entries) {
+      super();
+      if (entries) {
+        for (const [key, value] of entries) {
+          super.set(key, value);
+        }
+      }
+      this.#locked = true;
+    }
+
+    set(key, value) {
+      if (this.#locked) {
+        throw new Error('read-only map');
+      }
+      return super.set(key, value);
+    }
+
+    toJSON() {
+      return { tag: this.#tag, entries: Object.fromEntries(this) };
+    }
+  }
+  const readOnlyMap = new ReadOnlyMap([['k', 'v']]);
+
+  class ReadOnlySet extends Set {
+    #locked = false;
+    #tag = 'ro-set';
+
+    constructor(values) {
+      super();
+      if (values) {
+        for (const value of values) {
+          super.add(value);
+        }
+      }
+      this.#locked = true;
+    }
+
+    add(value) {
+      if (this.#locked) {
+        throw new Error('read-only set');
+      }
+      return super.add(value);
+    }
+
+    toJSON() {
+      return { tag: this.#tag, values: Array.from(this) };
+    }
+  }
+  const readOnlySet = new ReadOnlySet(['x', 'y']);
+
+  class Money extends Number {
+    #currency;
+
+    constructor(amount, currency = 'USD') {
+      super(amount);
+      this.#currency = amount instanceof Money ? amount.#currency : currency;
+    }
+
+    toJSON() {
+      return `${this.#currency} ${this.valueOf()}`;
+    }
+  }
+  const eurMoney = new Money(12, 'EUR');
+
+  class StrictNumber extends Number {
+    #unit = 'px';
+
+    constructor(value) {
+      if (typeof value !== 'number') {
+        throw new TypeError('primitive number required');
+      }
+      super(value);
+    }
+
+    toJSON() {
+      return `${this.valueOf()}${this.#unit}`;
+    }
+  }
+  const strictNum = new StrictNumber(16);
+
+  class LabeledString extends String {
+    #lang;
+
+    constructor(text, lang = 'en') {
+      super(text);
+      this.#lang = text instanceof LabeledString ? text.#lang : lang;
+    }
+
+    toJSON() {
+      return `${this.#lang}:${this.valueOf()}`;
+    }
+  }
+  const frLabel = new LabeledString('bonjour', 'fr');
+
+  class FrozenRegExp extends RegExp {
+    #label = 'frozen-rx';
+
+    constructor(pattern, flags) {
+      super(pattern, flags);
+      Object.freeze(this);
+    }
+
+    toJSON() {
+      return { label: this.#label, source: this.source, flags: this.flags };
+    }
+  }
+  const frozenRx = new FrozenRegExp('abc', 'i');
+
+  class FrozenArray extends Array {
+    constructor(...items) {
+      super(...items);
+      Object.freeze(this);
+    }
+  }
+  const frozenArr = new FrozenArray(1, 2);
+
+  class RouteMatcher extends RegExp {
+    #kind = 'route';
+    #raw;
+
+    constructor(raw, flags) {
+      super(`^${raw}$`, flags);
+      this.#raw = raw;
+    }
+
+    get source() {
+      return this.#raw;
+    }
+
+    toJSON() {
+      return { kind: this.#kind, raw: this.#raw, full: super.source };
+    }
+  }
+  const routeMatcher = new RouteMatcher('users', 'i');
+
+  class SpeciesArrayBuffer extends ArrayBuffer {
+    #label = 'frame';
+
+    static get [Symbol.species]() {
+      return ArrayBuffer;
+    }
+
+    toJSON() {
+      return [this.#label, ...new Uint8Array(this)];
+    }
+  }
+  const speciesBuf = new SpeciesArrayBuffer(2);
+  new Uint8Array(speciesBuf).set([8, 9]);
+
+  class SlicedBuffer extends ArrayBuffer {
+    #label = 'frame';
+
+    slice(begin, end) {
+      const sliced = super.slice(begin, end);
+      const copy = new SlicedBuffer(sliced.byteLength);
+      new Uint8Array(copy).set(new Uint8Array(sliced));
+      return copy;
+    }
+
+    getLabel() {
+      return this.#label;
+    }
+  }
+  const backingBuf = new SlicedBuffer(2);
+  new Uint8Array(backingBuf).set([8, 9]);
+  const viewOverSubclassBuf = new DataView(backingBuf, 0, 1);
+  viewOverSubclassBuf.toJSON = function () {
+    return [this.buffer.getLabel(), this.getUint8(0)];
+  };
+
+  class RegionMap extends Map {
+    region = 'us';
+
+    toJSON() {
+      return { ...this, ...Object.fromEntries(this) };
+    }
+  }
+  const regionMap = new RegionMap([['plan', 'pro']]);
+  delete regionMap.region;
+
+  const throwingCtorDate = new Date('2026-12-03T06:00:00.000Z');
+  const throwingProto = Object.create(Date.prototype);
+  Object.defineProperty(throwingProto, 'constructor', {
+    get() {
+      throw new Error('constructor getter failed');
+    },
+  });
+  Object.setPrototypeOf(throwingCtorDate, throwingProto);
+
+  const cloned = cloneDeep({
+    cachedMap,
+    cachedArray,
+    countingMap,
+    readOnlyMap,
+    readOnlySet,
+    eurMoney,
+    strictNum,
+    frLabel,
+    frozenRx,
+    frozenArr,
+    routeMatcher,
+    speciesBuf,
+    viewOverSubclassBuf,
+    regionMap,
+    throwingCtorDate,
+  });
+
+  t.not(cloned.cachedMap, cachedMap);
+  t.deepEqual(Object.fromEntries(cachedMap), { region: 'eu' });
+  t.deepEqual(Object.fromEntries(cloned.cachedMap), { region: 'eu' });
+
+  t.not(cloned.cachedArray, cachedArray);
+  t.deepEqual([...cachedArray], ['a', 'b']);
+  t.deepEqual([...cloned.cachedArray], ['a', 'b']);
+
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.countingMap)), { size: 1, count: 1 });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.readOnlyMap)), {
+    tag: 'ro-map',
+    entries: { k: 'v' },
+  });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.readOnlySet)), {
+    tag: 'ro-set',
+    values: ['x', 'y'],
+  });
+  t.is(JSON.parse(JSON.stringify(cloned.eurMoney)), 'EUR 12');
+  t.is(JSON.parse(JSON.stringify(cloned.strictNum)), '16px');
+  t.is(JSON.parse(JSON.stringify(cloned.frLabel)), 'fr:bonjour');
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.frozenRx)), {
+    label: 'frozen-rx',
+    source: 'abc',
+    flags: 'i',
+  });
+  t.deepEqual([...cloned.frozenArr], [1, 2]);
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.routeMatcher)), {
+    kind: 'route',
+    raw: 'users',
+    full: '^users$',
+  });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.speciesBuf)), ['frame', 8, 9]);
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.viewOverSubclassBuf)), ['frame', 8]);
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.regionMap)), { plan: 'pro' });
+  t.is(cloned.throwingCtorDate.toISOString(), '2026-12-03T06:00:00.000Z');
+});
