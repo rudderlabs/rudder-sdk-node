@@ -368,7 +368,7 @@ test('async rejection is contained under strict unhandled rejection handling', (
       `
     const assert = require('node:assert/strict');
     const Analytics = require(${JSON.stringify(require.resolve('../dist/cjs/index'))});
-    const client = new Analytics('key', { beforeEnqueue: async () => { throw Error('async'); } });
+    const client = new Analytics('key', { dataPlaneUrl: 'https://dataplane.test', beforeEnqueue: async () => { throw Error('async'); } });
     client.flushed = true;
     client.logger.error = () => {};
     client.track({ userId: 'u1', event: 'Order' });
@@ -387,10 +387,18 @@ test('async rejection is contained under strict unhandled rejection handling', (
 
 test('option validation', (t) => {
   for (const beforeEnqueue of [42, 'hook', {}])
-    t.throws(() => new Analytics('key', { beforeEnqueue }), { name: 'AssertionError' });
-  t.throws(() => new Analytics('key', { beforeEnqueueOnError: 'retry' }), {
-    name: 'AssertionError',
-  });
+    t.throws(
+      () => new Analytics('key', { dataPlaneUrl: 'https://dataplane.test', beforeEnqueue }),
+      { name: 'AssertionError', message: 'beforeEnqueue must be a function.' },
+    );
+  t.throws(
+    () =>
+      new Analytics('key', {
+        dataPlaneUrl: 'https://dataplane.test',
+        beforeEnqueueOnError: 'retry',
+      }),
+    { name: 'AssertionError', message: "beforeEnqueueOnError must be 'send' or 'drop'." },
+  );
   for (const beforeEnqueue of [undefined, null, (e) => e])
     t.notThrows(() => createClient(t, { beforeEnqueue }));
 });

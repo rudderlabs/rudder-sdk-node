@@ -146,6 +146,27 @@ test('require a write key', (t) => {
   t.is(error.message, "You must pass your RudderStack project's write key.");
 });
 
+test('require a dataPlaneUrl', (t) => {
+  const expectedMessage =
+    'You must pass your RudderStack data plane URL via the dataPlaneUrl option.';
+
+  for (const args of [
+    ['key'],
+    ['key', undefined],
+    ['key', {}],
+    ['key', { dataPlaneUrl: '' }],
+    ['key', { dataPlaneUrl: '   ' }],
+    ['key', { dataPlaneUrl: '///' }],
+    ['key', { dataPlaneUrl: null }],
+    ['key', { dataPlaneUrl: '', host: 'https://dataplane.test' }],
+    ['key', { host: '' }],
+    ['key', { host: '   ' }],
+  ]) {
+    const error = t.throws(() => new Analytics(...args), { instanceOf: AssertionError });
+    t.is(error.message, expectedMessage);
+  }
+});
+
 test('create a queue', async (t) => {
   const client = await createClient();
 
@@ -153,10 +174,10 @@ test('create a queue', async (t) => {
 });
 
 test('default options', (t) => {
-  const client = new Analytics('key');
+  const client = new Analytics('key', { dataPlaneUrl: 'https://dataplane.test' });
 
   t.is(client.writeKey, 'key');
-  t.is(client.host, 'https://hosted.rudderlabs.com');
+  t.is(client.host, 'https://dataplane.test');
   t.is(client.flushAt, 20);
   t.is(client.flushInterval, 10000);
 });

@@ -12,12 +12,14 @@ const namespacedHook: Analytics.BeforeEnqueueCallback = (event: Analytics.Before
   event;
 
 const client = new Analytics('deno-type-check-key', {
+  dataPlaneUrl: 'https://dataplane.test',
   enable: false,
   beforeEnqueue: hook,
   beforeEnqueueOnError: 'drop',
 });
 
 const namedClient = new NamedAnalytics('deno-type-check-key', {
+  dataPlaneUrl: 'https://dataplane.test',
   enable: false,
   beforeEnqueue: namespacedHook,
 });
