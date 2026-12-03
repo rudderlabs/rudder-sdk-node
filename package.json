@@ -135,7 +135,8 @@
     },
     "ignore-walk": {
       "minimatch": "11.0.9"
-    }
+    },
+    "tar": "8.1.0"
   },
   "optionalDependencies": {
     "bull": "4.16.5"
