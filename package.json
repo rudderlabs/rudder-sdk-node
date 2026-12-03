@@ -26,7 +26,7 @@
   "size-limit": [
     {
       "name": "Core CJS - NPM",
-      "limit": "18 KB",
+      "limit": "19 KB",
       "path": "dist/cjs/**/*.js"
     },
     {

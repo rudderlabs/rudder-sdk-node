@@ -478,3 +478,729 @@ test('cloneDeep keeps the backing buffer, byte offset, and length of DataViews a
   cloned.view.setUint8(0, 99);
   t.is(view.getUint8(0), 3, 'clone must not share the source buffer');
 });
+
+test('cloneDeep constructs built-in subclasses through their own constructors so private fields stay initialized', (t) => {
+  class TaggedMap extends Map {
+    #tag = 'billing';
+    label = 'default-map';
+
+    toJSON() {
+      return { tag: this.#tag, label: this.label, entries: Object.fromEntries(this) };
+    }
+  }
+  const map = new TaggedMap([['plan', { tier: 'pro' }]]);
+  map.label = 'custom-map';
+
+  class TaggedSet extends Set {
+    #tag = 'roles';
+    label = 'default-set';
+
+    toJSON() {
+      return { tag: this.#tag, label: this.label, values: Array.from(this) };
+    }
+  }
+  const set = new TaggedSet(['admin', 'editor']);
+  set.label = 'custom-set';
+
+  class ZonedDate extends Date {
+    #zone = 'UTC';
+    label = 'default-date';
+
+    toJSON() {
+      return `${this.toISOString()}[${this.#zone}:${this.label}]`;
+    }
+  }
+  const date = new ZonedDate('2026-12-01T10:20:30.000Z');
+  date.label = 'custom-date';
+
+  class NamedRegExp extends RegExp {
+    #name = 'id-pattern';
+
+    toJSON() {
+      return {
+        name: this.#name,
+        source: this.source,
+        flags: this.flags,
+        lastIndex: this.lastIndex,
+      };
+    }
+  }
+  const regex = new NamedRegExp('user-\\d+', 'gi');
+  regex.lastIndex = 4;
+
+  class MetricList extends Array {
+    #unit = 'ms';
+    label = 'default-list';
+
+    toJSON() {
+      return { unit: this.#unit, label: this.label, values: [...this] };
+    }
+  }
+  const list = new MetricList(10, 20);
+  list.label = 'latency';
+
+  class TaggedNumber extends Number {
+    #unit = 'USD';
+
+    toJSON() {
+      return { value: this.valueOf(), unit: this.#unit };
+    }
+  }
+  const amount = new TaggedNumber(42);
+
+  class TaggedBoolean extends Boolean {
+    #scope = 'feature';
+
+    toJSON() {
+      return { value: this.valueOf(), scope: this.#scope };
+    }
+  }
+  const flag = new TaggedBoolean(true);
+
+  class TaggedString extends String {
+    #kind = 'token';
+
+    toJSON() {
+      return { value: this.valueOf(), kind: this.#kind };
+    }
+  }
+  const text = new TaggedString('abc');
+
+  class TaggedArrayBuffer extends ArrayBuffer {
+    #label = 'frame';
+
+    toJSON() {
+      return { label: this.#label, bytes: Array.from(new Uint8Array(this)) };
+    }
+  }
+  const ab = new TaggedArrayBuffer(2);
+  new Uint8Array(ab).set([9, 10]);
+
+  const cloned = cloneDeep({ map, set, date, regex, list, amount, flag, text, ab });
+
+  t.not(cloned.map, map);
+  t.true(cloned.map instanceof TaggedMap);
+  t.not(cloned.map.get('plan'), map.get('plan'));
+  t.not(cloned.set, set);
+  t.true(cloned.set instanceof TaggedSet);
+  t.not(cloned.date, date);
+  t.true(cloned.date instanceof ZonedDate);
+  t.is(cloned.date.getTime(), date.getTime());
+  t.not(cloned.regex, regex);
+  t.true(cloned.regex instanceof NamedRegExp);
+  t.is(cloned.regex.lastIndex, 4);
+  t.not(cloned.list, list);
+  t.true(cloned.list instanceof MetricList);
+  t.not(cloned.amount, amount);
+  t.true(cloned.amount instanceof TaggedNumber);
+  t.not(cloned.flag, flag);
+  t.true(cloned.flag instanceof TaggedBoolean);
+  t.not(cloned.text, text);
+  t.true(cloned.text instanceof TaggedString);
+  t.not(cloned.ab, ab);
+  t.true(cloned.ab instanceof TaggedArrayBuffer);
+
+  t.deepEqual(JSON.parse(JSON.stringify(cloned)), {
+    map: { tag: 'billing', label: 'custom-map', entries: { plan: { tier: 'pro' } } },
+    set: { tag: 'roles', label: 'custom-set', values: ['admin', 'editor'] },
+    date: '2026-12-01T10:20:30.000Z[UTC:custom-date]',
+    regex: { name: 'id-pattern', source: 'user-\\d+', flags: 'gi', lastIndex: 4 },
+    list: { unit: 'ms', label: 'latency', values: [10, 20] },
+    amount: { value: 42, unit: 'USD' },
+    flag: { value: true, scope: 'feature' },
+    text: { value: 'abc', kind: 'token' },
+    ab: { label: 'frame', bytes: [9, 10] },
+  });
+});
+
+test('cloneDeep handles zero-arg, pre-populated, strict, and spoofed built-in constructors', (t) => {
+  class ZeroArgDate extends Date {
+    #zone = 'UTC';
+
+    constructor() {
+      super(0);
+    }
+
+    toJSON() {
+      return `${this.toISOString()}[${this.#zone}]`;
+    }
+  }
+  const zeroArgDate = new ZeroArgDate();
+  zeroArgDate.setTime(Date.parse('2026-12-02T00:00:00.000Z'));
+
+  class PrePopulatedMap extends Map {
+    #tag = 'defaults';
+
+    constructor() {
+      super([['default', 1]]);
+    }
+
+    toJSON() {
+      return { tag: this.#tag, entries: Object.fromEntries(this) };
+    }
+  }
+  const preMap = new PrePopulatedMap();
+  preMap.delete('default');
+  preMap.set('actual', 2);
+
+  class PrePopulatedSet extends Set {
+    #tag = 'defaults';
+
+    constructor() {
+      super(['default']);
+    }
+
+    toJSON() {
+      return { tag: this.#tag, values: Array.from(this) };
+    }
+  }
+  const preSet = new PrePopulatedSet();
+  preSet.delete('default');
+  preSet.add('actual');
+
+  class PushArray extends Array {
+    #tag = 'pushed';
+
+    constructor(...items) {
+      super();
+      for (const item of items) {
+        this.push(item);
+      }
+    }
+
+    toJSON() {
+      return { tag: this.#tag, values: [...this] };
+    }
+  }
+  const emptyPushArray = new PushArray();
+
+  class StrictDate extends Date {
+    constructor(iso) {
+      if (typeof iso !== 'string') {
+        throw new TypeError('iso string required');
+      }
+      super(iso);
+    }
+  }
+  const strictDate = new StrictDate('2026-12-03T00:00:00.000Z');
+
+  class StrictMap extends Map {
+    constructor(name) {
+      if (typeof name !== 'string') {
+        throw new TypeError('name required');
+      }
+      super();
+    }
+  }
+  const strictMap = new StrictMap('orders');
+  strictMap.set('id', 9);
+
+  class StrictSet extends Set {
+    constructor(name) {
+      if (typeof name !== 'string') {
+        throw new TypeError('name required');
+      }
+      super();
+    }
+  }
+  const strictSet = new StrictSet('scopes');
+  strictSet.add('write');
+
+  class StrictRegExp extends RegExp {
+    constructor(config) {
+      if (typeof config !== 'object' || config === null) {
+        throw new TypeError('config required');
+      }
+      super(config.pattern, config.flags);
+    }
+  }
+  const strictRegExp = new StrictRegExp({ pattern: 'ok', flags: 'i' });
+
+  class StrictArray extends Array {
+    constructor(items) {
+      if (!Array.isArray(items)) {
+        throw new TypeError('array required');
+      }
+      super(...items);
+    }
+  }
+  const strictArray = new StrictArray(['x', 'y']);
+
+  class StrictArrayBuffer extends ArrayBuffer {
+    constructor(spec) {
+      if (typeof spec !== 'object' || spec === null) {
+        throw new TypeError('spec required');
+      }
+      super(spec.size);
+    }
+  }
+  const strictAb = new StrictArrayBuffer({ size: 2 });
+  new Uint8Array(strictAb).set([3, 4]);
+
+  const spoofedDate = new Date('2026-12-03T01:00:00.000Z');
+  const fakeDateProto = Object.create(Date.prototype);
+  fakeDateProto.constructor = function FakeDate() {
+    return {};
+  };
+  Object.setPrototypeOf(spoofedDate, fakeDateProto);
+
+  const spoofedMap = new Map([['k', 'v']]);
+  const fakeMapProto = Object.create(Map.prototype);
+  fakeMapProto.constructor = function FakeMap() {
+    return {};
+  };
+  Object.setPrototypeOf(spoofedMap, fakeMapProto);
+
+  const spoofedSet = new Set(['v']);
+  const fakeSetProto = Object.create(Set.prototype);
+  fakeSetProto.constructor = function FakeSet() {
+    return {};
+  };
+  Object.setPrototypeOf(spoofedSet, fakeSetProto);
+
+  const cloned = cloneDeep({
+    zeroArgDate,
+    preMap,
+    preSet,
+    emptyPushArray,
+    strictDate,
+    strictMap,
+    strictSet,
+    strictRegExp,
+    strictArray,
+    strictAb,
+    spoofedDate,
+    spoofedMap,
+    spoofedSet,
+  });
+
+  t.is(JSON.stringify(cloned.zeroArgDate), '"2026-12-02T00:00:00.000Z[UTC]"');
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.preMap)), {
+    tag: 'defaults',
+    entries: { actual: 2 },
+  });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.preSet)), {
+    tag: 'defaults',
+    values: ['actual'],
+  });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.emptyPushArray)), {
+    tag: 'pushed',
+    values: [],
+  });
+  t.true(cloned.strictDate instanceof StrictDate);
+  t.is(cloned.strictDate.toISOString(), '2026-12-03T00:00:00.000Z');
+  t.true(cloned.strictMap instanceof StrictMap);
+  t.is(cloned.strictMap.get('id'), 9);
+  t.true(cloned.strictSet instanceof StrictSet);
+  t.deepEqual(Array.from(cloned.strictSet), ['write']);
+  t.true(cloned.strictRegExp instanceof StrictRegExp);
+  t.is(cloned.strictRegExp.source, 'ok');
+  t.is(cloned.strictRegExp.flags, 'i');
+  t.true(cloned.strictArray instanceof StrictArray);
+  t.deepEqual([...cloned.strictArray], ['x', 'y']);
+  t.true(cloned.strictAb instanceof StrictArrayBuffer);
+  t.deepEqual(Array.from(new Uint8Array(cloned.strictAb)), [3, 4]);
+  t.is(cloned.spoofedDate.toISOString(), '2026-12-03T01:00:00.000Z');
+  t.is(cloned.spoofedMap.get('k'), 'v');
+  t.deepEqual(Array.from(cloned.spoofedSet), ['v']);
+});
+
+test('cloneDeep handles cached, counting, read-only, frozen, copy-ctor, species, deleted-field, and throwing-ctor subclasses', (t) => {
+  let cachedMapInstance;
+  class CachedMap extends Map {
+    constructor(entries) {
+      super(entries);
+      if (cachedMapInstance) {
+        return cachedMapInstance;
+      }
+      cachedMapInstance = this;
+    }
+  }
+  const cachedMap = new CachedMap([['region', 'eu']]);
+
+  let cachedArrayInstance;
+  class CachedArray extends Array {
+    constructor(...items) {
+      super(...items);
+      if (cachedArrayInstance) {
+        return cachedArrayInstance;
+      }
+      cachedArrayInstance = this;
+    }
+  }
+  const cachedArray = new CachedArray('a', 'b');
+
+  class CountingMap extends Map {
+    #count = 0;
+
+    constructor(entries = [['seed', 0]]) {
+      super();
+      for (const [key, value] of entries) {
+        this.set(key, value);
+      }
+    }
+
+    set(key, value) {
+      if (!this.has(key)) {
+        this.#count += 1;
+      }
+      return super.set(key, value);
+    }
+
+    clear() {
+      this.#count = 0;
+      super.clear();
+    }
+
+    toJSON() {
+      return { size: this.size, count: this.#count };
+    }
+  }
+  const countingMap = new CountingMap([['plan', 'pro']]);
+
+  class ReadOnlyMap extends Map {
+    #locked = false;
+    #tag = 'ro-map';
+
+    constructor(entries) {
+      super();
+      if (entries) {
+        for (const [key, value] of entries) {
+          super.set(key, value);
+        }
+      }
+      this.#locked = true;
+    }
+
+    set(key, value) {
+      if (this.#locked) {
+        throw new Error('read-only map');
+      }
+      return super.set(key, value);
+    }
+
+    toJSON() {
+      return { tag: this.#tag, entries: Object.fromEntries(this) };
+    }
+  }
+  const readOnlyMap = new ReadOnlyMap([['k', 'v']]);
+
+  class ReadOnlySet extends Set {
+    #locked = false;
+    #tag = 'ro-set';
+
+    constructor(values) {
+      super();
+      if (values) {
+        for (const value of values) {
+          super.add(value);
+        }
+      }
+      this.#locked = true;
+    }
+
+    add(value) {
+      if (this.#locked) {
+        throw new Error('read-only set');
+      }
+      return super.add(value);
+    }
+
+    toJSON() {
+      return { tag: this.#tag, values: Array.from(this) };
+    }
+  }
+  const readOnlySet = new ReadOnlySet(['x', 'y']);
+
+  class Money extends Number {
+    #currency;
+
+    constructor(amount, currency = 'USD') {
+      super(amount);
+      this.#currency = amount instanceof Money ? amount.#currency : currency;
+    }
+
+    toJSON() {
+      return `${this.#currency} ${this.valueOf()}`;
+    }
+  }
+  const eurMoney = new Money(12, 'EUR');
+
+  class StrictNumber extends Number {
+    #unit = 'px';
+
+    constructor(value) {
+      if (typeof value !== 'number') {
+        throw new TypeError('primitive number required');
+      }
+      super(value);
+    }
+
+    toJSON() {
+      return `${this.valueOf()}${this.#unit}`;
+    }
+  }
+  const strictNum = new StrictNumber(16);
+
+  class LabeledString extends String {
+    #lang;
+
+    constructor(text, lang = 'en') {
+      super(text);
+      this.#lang = text instanceof LabeledString ? text.#lang : lang;
+    }
+
+    toJSON() {
+      return `${this.#lang}:${this.valueOf()}`;
+    }
+  }
+  const frLabel = new LabeledString('bonjour', 'fr');
+
+  class FrozenRegExp extends RegExp {
+    #label = 'frozen-rx';
+
+    constructor(pattern, flags) {
+      super(pattern, flags);
+      Object.freeze(this);
+    }
+
+    toJSON() {
+      return { label: this.#label, source: this.source, flags: this.flags };
+    }
+  }
+  const frozenRx = new FrozenRegExp('abc', 'i');
+
+  class FrozenArray extends Array {
+    constructor(...items) {
+      super(...items);
+      Object.freeze(this);
+    }
+  }
+  const frozenArr = new FrozenArray(1, 2);
+
+  class RouteMatcher extends RegExp {
+    #kind = 'route';
+    #raw;
+
+    constructor(raw, flags) {
+      super(`^${raw}$`, flags);
+      this.#raw = raw;
+    }
+
+    get source() {
+      return this.#raw;
+    }
+
+    toJSON() {
+      return { kind: this.#kind, raw: this.#raw, full: super.source };
+    }
+  }
+  const routeMatcher = new RouteMatcher('users', 'i');
+
+  class SpeciesArrayBuffer extends ArrayBuffer {
+    #label = 'frame';
+
+    static get [Symbol.species]() {
+      return ArrayBuffer;
+    }
+
+    toJSON() {
+      return [this.#label, ...new Uint8Array(this)];
+    }
+  }
+  const speciesBuf = new SpeciesArrayBuffer(2);
+  new Uint8Array(speciesBuf).set([8, 9]);
+
+  class SlicedBuffer extends ArrayBuffer {
+    #label = 'frame';
+
+    slice(begin, end) {
+      const sliced = super.slice(begin, end);
+      const copy = new SlicedBuffer(sliced.byteLength);
+      new Uint8Array(copy).set(new Uint8Array(sliced));
+      return copy;
+    }
+
+    getLabel() {
+      return this.#label;
+    }
+  }
+  const backingBuf = new SlicedBuffer(2);
+  new Uint8Array(backingBuf).set([8, 9]);
+  const viewOverSubclassBuf = new DataView(backingBuf, 0, 1);
+  viewOverSubclassBuf.toJSON = function () {
+    return [this.buffer.getLabel(), this.getUint8(0)];
+  };
+
+  class RegionMap extends Map {
+    region = 'us';
+
+    toJSON() {
+      return { ...this, ...Object.fromEntries(this) };
+    }
+  }
+  const regionMap = new RegionMap([['plan', 'pro']]);
+  delete regionMap.region;
+
+  const throwingCtorDate = new Date('2026-12-03T06:00:00.000Z');
+  const throwingProto = Object.create(Date.prototype);
+  Object.defineProperty(throwingProto, 'constructor', {
+    get() {
+      throw new Error('constructor getter failed');
+    },
+  });
+  Object.setPrototypeOf(throwingCtorDate, throwingProto);
+
+  const cloned = cloneDeep({
+    cachedMap,
+    cachedArray,
+    countingMap,
+    readOnlyMap,
+    readOnlySet,
+    eurMoney,
+    strictNum,
+    frLabel,
+    frozenRx,
+    frozenArr,
+    routeMatcher,
+    speciesBuf,
+    viewOverSubclassBuf,
+    regionMap,
+    throwingCtorDate,
+  });
+
+  t.not(cloned.cachedMap, cachedMap);
+  t.deepEqual(Object.fromEntries(cachedMap), { region: 'eu' });
+  t.deepEqual(Object.fromEntries(cloned.cachedMap), { region: 'eu' });
+
+  t.not(cloned.cachedArray, cachedArray);
+  t.deepEqual([...cachedArray], ['a', 'b']);
+  t.deepEqual([...cloned.cachedArray], ['a', 'b']);
+
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.countingMap)), { size: 1, count: 1 });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.readOnlyMap)), {
+    tag: 'ro-map',
+    entries: { k: 'v' },
+  });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.readOnlySet)), {
+    tag: 'ro-set',
+    values: ['x', 'y'],
+  });
+  t.is(JSON.parse(JSON.stringify(cloned.eurMoney)), 'EUR 12');
+  t.is(JSON.parse(JSON.stringify(cloned.strictNum)), '16px');
+  t.is(JSON.parse(JSON.stringify(cloned.frLabel)), 'fr:bonjour');
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.frozenRx)), {
+    label: 'frozen-rx',
+    source: 'abc',
+    flags: 'i',
+  });
+  t.deepEqual([...cloned.frozenArr], [1, 2]);
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.routeMatcher)), {
+    kind: 'route',
+    raw: 'users',
+    full: '^users$',
+  });
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.speciesBuf)), ['frame', 8, 9]);
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.viewOverSubclassBuf)), ['frame', 8]);
+  t.deepEqual(JSON.parse(JSON.stringify(cloned.regionMap)), { plan: 'pro' });
+  t.is(cloned.throwingCtorDate.toISOString(), '2026-12-03T06:00:00.000Z');
+});
+
+test('cloneDeep uses intrinsic ArrayBuffer byteLength and preserves circular identity in read-only collections', (t) => {
+  class MaskedLengthBuffer extends ArrayBuffer {
+    #tag = 'masked';
+
+    get byteLength() {
+      return 1;
+    }
+
+    getTag() {
+      return this.#tag;
+    }
+  }
+  const maskedBuf = new MaskedLengthBuffer(4);
+  new Uint8Array(maskedBuf).set([11, 22, 33, 44]);
+
+  class ReadOnlyCircularMap extends Map {
+    #locked = false;
+    #tag = 'ro-cycle-map';
+
+    constructor(entries) {
+      super();
+      if (entries) {
+        for (const [k, v] of entries) {
+          super.set(k, v);
+        }
+      }
+      this.#locked = true;
+    }
+
+    set(key, value) {
+      if (this.#locked) {
+        throw new Error('read-only map');
+      }
+      return super.set(key, value);
+    }
+
+    getTag() {
+      return this.#tag;
+    }
+  }
+  const mapChild = { name: 'child' };
+  const roCircularMap = new ReadOnlyCircularMap([['child', mapChild]]);
+  mapChild.owner = roCircularMap;
+
+  class ReadOnlyCircularSet extends Set {
+    #locked = false;
+    #tag = 'ro-cycle-set';
+
+    constructor(values) {
+      super();
+      if (values) {
+        for (const v of values) {
+          super.add(v);
+        }
+      }
+      this.#locked = true;
+    }
+
+    add(value) {
+      if (this.#locked) {
+        throw new Error('read-only set');
+      }
+      return super.add(value);
+    }
+
+    getTag() {
+      return this.#tag;
+    }
+  }
+  const setChild = { name: 'set-child' };
+  const roCircularSet = new ReadOnlyCircularSet([setChild]);
+  setChild.owner = roCircularSet;
+
+  const cloned = cloneDeep({ maskedBuf, roCircularMap, roCircularSet });
+
+  t.not(cloned.maskedBuf, maskedBuf);
+  t.true(cloned.maskedBuf instanceof MaskedLengthBuffer);
+  t.is(cloned.maskedBuf.getTag(), 'masked');
+  t.deepEqual(Array.from(new Uint8Array(cloned.maskedBuf)), [11, 22, 33, 44]);
+
+  t.not(cloned.roCircularMap, roCircularMap);
+  t.true(cloned.roCircularMap instanceof ReadOnlyCircularMap);
+  t.is(cloned.roCircularMap.getTag(), 'ro-cycle-map');
+  t.is(cloned.roCircularMap.size, 1);
+  const clonedMapChild = cloned.roCircularMap.get('child');
+  t.not(clonedMapChild, mapChild);
+  t.is(clonedMapChild.owner, cloned.roCircularMap);
+  t.throws(() => cloned.roCircularMap.set('extra', 1), { message: 'read-only map' });
+
+  t.not(cloned.roCircularSet, roCircularSet);
+  t.true(cloned.roCircularSet instanceof ReadOnlyCircularSet);
+  t.is(cloned.roCircularSet.getTag(), 'ro-cycle-set');
+  t.is(cloned.roCircularSet.size, 1);
+  const [clonedSetChild] = Array.from(cloned.roCircularSet);
+  t.not(clonedSetChild, setChild);
+  t.is(clonedSetChild.owner, cloned.roCircularSet);
+  t.throws(() => cloned.roCircularSet.add('extra'), { message: 'read-only set' });
+});
