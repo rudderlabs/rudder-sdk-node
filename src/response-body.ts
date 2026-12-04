@@ -5,6 +5,8 @@
  * past its budget or change its classification.
  */
 
+import { StringDecoder } from 'node:string_decoder';
+
 type NodeReadable = {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
   removeListener(event: string, listener: (...args: unknown[]) => void): unknown;
@@ -38,10 +40,20 @@ function isWebStream(value: unknown): value is WebStream {
 
 const ignoreError = (): void => {};
 
-function toBuffer(chunk: unknown): Buffer {
-  if (Buffer.isBuffer(chunk)) return chunk;
-  if (chunk instanceof Uint8Array) return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length);
-  return Buffer.from(String(chunk));
+function bytePrefix(chunk: unknown, limit: number): Buffer {
+  if (typeof chunk === 'string') {
+    // At most limit UTF-16 units can contribute to the first limit UTF-8 bytes.
+    return Buffer.from(chunk.slice(0, limit)).subarray(0, limit);
+  }
+  if (chunk instanceof Uint8Array)
+    return Buffer.from(chunk.buffer, chunk.byteOffset, Math.min(chunk.byteLength, limit));
+  if (chunk instanceof ArrayBuffer) return Buffer.from(chunk, 0, Math.min(chunk.byteLength, limit));
+  return Buffer.alloc(0);
+}
+
+// A prefix can end in the middle of a UTF-8 character. Exclude that incomplete character.
+function decodePrefix(bytes: Buffer): string {
+  return new StringDecoder('utf8').write(bytes);
 }
 
 class BodyCollector {
@@ -53,15 +65,16 @@ class BodyCollector {
 
   add(chunk: unknown): void {
     if (this.bytes >= this.maxBytes) return;
-    const buffer = toBuffer(chunk);
+    const buffer = bytePrefix(chunk, this.maxBytes - this.bytes);
+    if (buffer.length === 0) return;
     // Copy the kept prefix, so a large chunk's memory is not held.
-    const kept = Buffer.from(buffer.subarray(0, this.maxBytes - this.bytes));
+    const kept = Buffer.from(buffer);
     this.chunks.push(kept);
     this.bytes += kept.length;
   }
 
   text(): string {
-    return Buffer.concat(this.chunks).toString('utf8');
+    return decodePrefix(Buffer.concat(this.chunks));
   }
 }
 
@@ -153,29 +166,61 @@ function readWebStream(
   });
 }
 
+const MAX_REASON_LENGTH = 1024;
+
+function diagnosticField(fields: Record<string, unknown>): unknown {
+  const field = fields.error ?? fields.message ?? fields.reason;
+  if (field && typeof field === 'object') {
+    const nested = (field as Record<string, unknown>).message;
+    if (typeof nested === 'string') return nested;
+  }
+  return field;
+}
+
+function extractServerReason(body: string): string {
+  const text = body.trim();
+  if (text.startsWith('{')) {
+    try {
+      const field = diagnosticField(JSON.parse(text));
+      if (typeof field === 'string') return truncateReason(field);
+      if (field && typeof field === 'object') return truncateReason(JSON.stringify(field));
+    } catch {
+      // The prefix may end before the JSON is complete.
+    }
+  }
+  return truncateReason(text);
+}
+
+function truncateReason(reason: string): string {
+  const value = reason.trim();
+  return value.length > MAX_REASON_LENGTH ? `${value.slice(0, MAX_REASON_LENGTH)}…` : value;
+}
+
 /**
- * Read up to `maxBytes` of a response body within `timeoutMs`. Never rejects.
+ * Read the diagnostic prefix within the byte and time limits and return the public reason.
  *
  * @internal
  */
-export async function readBoundedBody(
+export async function readServerReason(
   data: unknown,
   timeoutMs: number,
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<string> {
   try {
-    if (data === undefined || data === null) return '';
-    if (typeof data === 'string') return data.slice(0, maxBytes);
-    if (Buffer.isBuffer(data) || data instanceof Uint8Array) {
-      return toBuffer(data).subarray(0, maxBytes).toString('utf8');
-    }
-    if (data instanceof ArrayBuffer) {
-      return Buffer.from(data).subarray(0, maxBytes).toString('utf8');
-    }
-    if (isNodeReadable(data)) return await readNodeStream(data, timeoutMs, maxBytes, signal);
-    if (isWebStream(data)) return await readWebStream(data, timeoutMs, maxBytes, signal);
-    return (JSON.stringify(data) ?? '').slice(0, maxBytes);
+    let text: string;
+    if (isNodeReadable(data)) text = await readNodeStream(data, timeoutMs, maxBytes, signal);
+    else if (isWebStream(data)) text = await readWebStream(data, timeoutMs, maxBytes, signal);
+    else if (!data || !maxBytes) return '';
+    else if (
+      typeof data === 'object' &&
+      !(data instanceof Uint8Array || data instanceof ArrayBuffer)
+    ) {
+      // A caller's adapter may already have parsed JSON. Read only the diagnostic field.
+      const field = diagnosticField(data as Record<string, unknown>);
+      return truncateReason(decodePrefix(bytePrefix(field, maxBytes)));
+    } else text = decodePrefix(bytePrefix(data, maxBytes));
+    return extractServerReason(text);
   } catch {
     return '';
   }

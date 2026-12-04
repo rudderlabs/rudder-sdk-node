@@ -420,35 +420,3 @@ function describeDelivery(details: DeliveryErrorDetails): string {
   }
   return `${prefix} (${details.failureReason})${cause ? `: ${cause}` : ''}`;
 }
-
-const MAX_REASON_LENGTH = 1024;
-
-/**
- * Extract the server's reason from a response body: `error`, `message` or `reason` from a
- * JSON body, or the plain text, trimmed and truncated.
- *
- * @internal
- */
-export function extractServerReason(body: string): string | undefined {
-  const text = body.trim();
-  if (!text) {
-    return undefined;
-  }
-  let reason: unknown = text;
-  if (text.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(text) as Record<string, unknown>;
-      const candidate = parsed.error ?? parsed.message ?? parsed.reason;
-      if (typeof candidate === 'string') {
-        reason = candidate;
-      } else if (candidate && typeof candidate === 'object') {
-        const nested = (candidate as Record<string, unknown>).message;
-        reason = typeof nested === 'string' ? nested : JSON.stringify(candidate);
-      }
-    } catch {
-      // Not JSON: keep the text.
-    }
-  }
-  const value = String(reason).trim();
-  return value.length > MAX_REASON_LENGTH ? `${value.slice(0, MAX_REASON_LENGTH)}…` : value;
-}

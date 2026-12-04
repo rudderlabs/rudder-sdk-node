@@ -6,7 +6,7 @@ import type {
   AxiosResponse,
   InternalAxiosRequestConfig,
 } from 'axios';
-import { randomUUID as uuid } from 'crypto';
+import { randomInt, randomUUID as uuid } from 'node:crypto';
 import { STATUS_CODES } from 'http';
 import ms from 'ms';
 import { isDeepStrictEqual } from 'util';
@@ -17,7 +17,7 @@ import looselyValidate, {
   isOversizedBeforeFlush,
   SENT_AT_FIELD_BYTES,
 } from './loosely-validate-event/index.js';
-import { readBoundedBody } from './response-body.js';
+import { readServerReason } from './response-body.js';
 import {
   buildRetryHeaders,
   classifyResponse,
@@ -26,7 +26,6 @@ import {
   DEFAULT_FLUSH_TIMEOUT,
   DEFAULT_REQUEST_TIMEOUT,
   DeliveryError,
-  extractServerReason,
   MAX_FLUSH_TIMEOUT,
   MIN_FLUSH_TIMEOUT,
   MIN_REQUEST_TIMEOUT,
@@ -104,7 +103,7 @@ type FlushBatchResult = BatchOutcome | typeof BATCH_NOT_SENT | undefined;
 type DrainResult = { data?: FlushData; error?: AnalyticsError; retainedError?: AnalyticsError };
 
 // Bytes of a failed response body kept to extract the server's reason.
-const MAX_REASON_BODY_BYTES = 4096;
+const MAX_REASON_BODY_BYTES = 64 * 1024;
 // Multi-processor queues can release a worker while a long delay runs.
 const MAX_JOB_WAIT_MS = 25_000;
 // How long a persistent-queue job is kept before it fails as expired (`jobOpts.maxAge`).
@@ -166,7 +165,7 @@ const defaultRetryTiming: RetryTiming = {
       signal?.addEventListener('abort', finish, { once: true });
       if (signal?.aborted) finish();
     }),
-  random: () => Math.random(),
+  random: () => randomInt(2 ** 32) / 2 ** 32,
 };
 
 function attemptError(
@@ -1826,14 +1825,14 @@ export class Analytics {
       };
       const remaining = timerDelay(deadline - timing.now());
       if (decision.classification === 'success') {
-        void readBoundedBody(response.data, remaining, 0);
+        void readServerReason(response.data, remaining, 0);
         settle(result);
         return;
       }
       options.onFailureHeaders?.();
       settle(
-        readBoundedBody(response.data, remaining, MAX_REASON_BODY_BYTES, options.bodySignal).then(
-          (text) => ({ ...result, serverReason: extractServerReason(text) }),
+        readServerReason(response.data, remaining, MAX_REASON_BODY_BYTES, options.bodySignal).then(
+          (serverReason) => ({ ...result, serverReason: serverReason || undefined }),
         ),
       );
     };
@@ -1916,13 +1915,9 @@ export class Analytics {
           dispatched = true;
         }
         // Also handle clients implementing post() directly and pre-dispatch failures.
-        try {
-          void Promise.resolve(
-            this.axiosInstance.post(`${this.host}${this.path}`, body, config),
-          ).then(receive, reject);
-        } catch (error) {
-          reject(error);
-        }
+        const post = async (): Promise<AxiosResponse> =>
+          this.axiosInstance.post(`${this.host}${this.path}`, body, config);
+        void post().then(receive, reject);
       }
       return await outcome;
     } finally {

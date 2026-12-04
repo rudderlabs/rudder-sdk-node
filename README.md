@@ -203,6 +203,8 @@ The SDK follows the shared RudderStack HTTP error and retry policy for queued SD
 - A `429` pauses delivery for its data plane URL and write key, for every client in the process. Waiting for the pause does not count as an attempt.
 - Every retry sends the same payload with the same `messageId`, and the `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason` headers.
 
+The SDK uses the HTTP status and headers as soon as they arrive. For diagnostics it decodes at most the first 65,536 bytes (64 KiB) of the body. If a custom Axios adapter supplies a parsed object, the SDK takes the same UTF-8 byte limit from its `error`, `message`, or `reason` string, including a nested `message`. The original wire bytes are unavailable in that case.
+
 `retryConfig` options. All durations are in milliseconds. Out-of-range values are clamped.
 
 | Name                     | Default | Bounds           | Description                                                           |
@@ -249,7 +251,7 @@ client.flush((error) => {
 | `failureReason` | Reason of the last attempt, for example `invalid-write-key`, `server-503`, `client-timeout`  |
 | `statusCode`    | HTTP status code of the last attempt, when the server responded                              |
 | `statusText`    | HTTP status text of the last attempt, when the server responded                              |
-| `reason`        | The server's reason from the response body (at most 1 KB)                                    |
+| `reason`        | Up to 1024 UTF-16 code units of the server reason, followed by `…` when truncated            |
 | `attempts`      | HTTP attempts made for the batch                                                             |
 | `retryAfterMs`  | The server's `Retry-After` delay, when it sent one                                           |
 | `code`          | Transport error code, such as `ECONNREFUSED`, when there was no response                     |
