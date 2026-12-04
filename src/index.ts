@@ -18,6 +18,7 @@ export type {
   BeforeEnqueueEvent,
   BeforeEnqueueOnError,
   constructorOptions,
+  DeliveryOutcome,
   ErrorHandler,
   EventType,
   FlushCallback,
@@ -33,7 +34,9 @@ export type {
   PersistenceQueueJobOptions,
   PersistenceQueueOptions,
   PersistenceQueueRedisOptions,
+  RetryOptions,
   ScreenParams,
   TrackParams,
 } from './types.js';
 export { Analytics, default } from './analytics.js';
+export { DeliveryError } from './retry.js';

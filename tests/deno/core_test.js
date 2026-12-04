@@ -148,7 +148,7 @@ Deno.test('retryable responses are retried before the callback succeeds', async 
   );
   try {
     const client = createClient(receiver, {
-      axiosRetryConfig: { retryDelay: () => 1 },
+      retryConfig: { baseDelay: 10, jitterRatio: 0 },
       gzip: false,
       retryCount: 2,
     });
@@ -181,8 +181,10 @@ Deno.test('failed requests invoke the event callback and error handler', async (
     await client.flush();
     const result = await callback;
 
-    assert.equal(result.error.response.status, 400);
-    assert.equal(handledError.response.status, 400);
+    assert.equal(result.error.name, 'DeliveryError');
+    assert.equal(result.error.statusCode, 400);
+    assert.equal(result.error.reason, 'invalid request');
+    assert.equal(handledError, result.error);
     assert.equal(receiver.requests.length, 1);
   } finally {
     await receiver.close();

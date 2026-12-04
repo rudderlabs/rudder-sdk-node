@@ -493,9 +493,15 @@ test('flush - respond with an error', async (t) => {
     },
   ];
 
-  t.is(await client.flush(), undefined);
+  t.is(await Analytics.prototype.flush.call(client), undefined);
   await setTimeout(5);
-  t.is(callback.firstCall.firstArg.message, 'Not Found');
+  const error = callback.firstCall.firstArg;
+  t.is(error.name, 'DeliveryError');
+  t.is(error.outcome, 'terminal');
+  t.is(error.failureReason, 'not-found');
+  t.is(error.statusCode, 404);
+  t.is(error.statusText, 'Not Found');
+  t.is(error.attempts, 1);
 });
 
 test.skip('flush - do not throw on axios failure if errorHandler option is specified', async (t) => {
@@ -526,7 +532,7 @@ test('flush - evoke callback when errorHandler option is specified', async (t) =
     },
   ];
 
-  await t.notThrows(() => client.flush());
+  await t.notThrowsAsync(Analytics.prototype.flush.call(client));
   await setTimeout(5);
   t.true(callback.calledOnce);
 });
@@ -562,10 +568,11 @@ test('flush - redact the write key from transport errors without changing their 
 
   const error = errorHandler.firstCall.firstArg;
   t.is(eventCallback.firstCall.firstArg, error);
-  t.true(error.isAxiosError);
+  t.is(error.name, 'DeliveryError');
   t.is(error.code, 'ECONNREFUSED');
-  t.truthy(error.request);
-  t.is(error.config.auth, undefined);
+  t.true(error.cause.isAxiosError);
+  t.truthy(error.cause.request);
+  t.is(error.cause.config.auth, undefined);
 
   const basicAuth = Buffer.from(`${unreachableWriteKey}:`).toString('base64');
   for (const output of [inspect(error, { depth: Infinity }), JSON.stringify(error)]) {
@@ -575,30 +582,14 @@ test('flush - redact the write key from transport errors without changing their 
 });
 
 for (const path of ['/missing', '/v1/batch']) {
-  test(`flush - redact HTTP errors and retry hook snapshots at ${path}`, async (t) => {
-    const snapshots = [];
+  test(`flush - redact HTTP errors at ${path}`, async (t) => {
     const errorHandler = spy();
     const client = createUnreachableClient({
       dataPlaneUrl: `http://127.0.0.1:${port}`,
       path,
       gzip: false,
-      retryCount: 1,
+      retryConfig: { maxRetries: 1, baseDelay: 10, jitterRatio: 0 },
       errorHandler,
-      axiosRetryConfig: {
-        retryDelay: (count, error) => {
-          snapshots.push(error);
-          return 0;
-        },
-        onRetry: (count, error, config) => {
-          snapshots.push(error, config);
-          t.is(config.auth, undefined);
-        },
-        onMaxRetryTimesExceeded: (error) => snapshots.push(error),
-        validateResponse: (response) => {
-          snapshots.push(response);
-          return false;
-        },
-      },
     });
     client.flushed = true;
     const callback = spy();
@@ -606,15 +597,13 @@ for (const path of ['/missing', '/v1/batch']) {
     await client.flush();
     await setTimeout(5);
     const error = errorHandler.firstCall.firstArg;
-    t.is(error.response.status, path === '/missing' ? 404 : 503);
+    t.is(error.statusCode, path === '/missing' ? 404 : 503);
+    t.is(error.attempts, path === '/missing' ? 1 : 2);
     t.is(callback.firstCall.firstArg, error);
-    t.true(snapshots.length >= (path === '/missing' ? 1 : 5));
     const token = Buffer.from(`${unreachableWriteKey}:`).toString('base64');
-    for (const value of [...snapshots, error, error.response]) {
-      const output = `${inspect(value, { depth: Infinity })}${JSON.stringify(value)}`;
-      t.false(output.includes(unreachableWriteKey));
-      t.false(output.includes(token));
-    }
+    const output = `${inspect(error, { depth: Infinity })}${JSON.stringify(error)}`;
+    t.false(output.includes(unreachableWriteKey));
+    t.false(output.includes(token));
   });
 }
 
@@ -862,9 +851,12 @@ test('flush - time out if configured', async (t) => {
     },
   ];
 
-  t.is(await client.flush(), undefined);
+  t.is(await Analytics.prototype.flush.call(client), undefined);
   await setTimeout(5);
-  t.is(callback.firstCall.firstArg.message, 'timeout of 50ms exceeded');
+  const error = callback.firstCall.firstArg;
+  t.is(error.failureReason, 'client-timeout');
+  t.is(error.outcome, 'retry-exhausted');
+  t.is(error.cause.message, 'timeout of 50ms exceeded');
 });
 
 test('flush - skip when client is disabled', async (t) => {
@@ -1391,7 +1383,7 @@ test('flush - carries on past a failed batch', async (t) => {
   t.is(client.queue.length, 0);
 });
 
-test('flush - reports failed batches to their callbacks, not to the flush callback', async (t) => {
+test('flush - reports failed batches to their callbacks and the newest failure to the flush callback', async (t) => {
   // `timeout` makes the test server's 404 a real failure (see isDuringTestExecution)
   const client = await createClient({ flushAt: 1, flushInterval: 10000, timeout: 1000 });
   const callbacks = [spy(), spy()];
@@ -1403,7 +1395,7 @@ test('flush - reports failed batches to their callbacks, not to the flush callba
 
   t.true(callbacks.every((callback) => callback.firstCall.args[0] instanceof Error));
   t.true(flushCallback.calledOnce);
-  t.falsy(flushCallback.firstCall.args[0]);
+  t.is(flushCallback.firstCall.args[0], callbacks[1].firstCall.args[0]);
   t.is(client.queue.length, 0);
 });
 
@@ -1644,23 +1636,6 @@ test('alias - require previousId and userId', async (t) => {
       previousId: 'id',
     });
   });
-});
-
-test('isErrorRetryable', async (t) => {
-  const client = await createClient();
-
-  t.false(client._isErrorRetryable({}));
-
-  // ETIMEDOUT is retryable as per `is-retry-allowed` (used by axios-retry in `isNetworkError`).
-  t.true(client._isErrorRetryable({ code: 'ETIMEDOUT' }));
-
-  // ECONNABORTED is not retryable as per `is-retry-allowed` (used by axios-retry in `isNetworkError`).
-  t.false(client._isErrorRetryable({ code: 'ECONNABORTED' }));
-
-  t.true(client._isErrorRetryable({ response: { status: 500 } }));
-  t.true(client._isErrorRetryable({ response: { status: 429 } }));
-
-  t.false(client._isErrorRetryable({ response: { status: 200 } }));
 });
 
 test('dont throw an error if messages > 32kb', async (t) => {
