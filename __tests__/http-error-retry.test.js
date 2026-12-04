@@ -4,7 +4,9 @@
  * profile. `fixtures/http-error-retry/conformance.json` is a copy of
  * rudderlabs/rudder-specs `sdk-architecture/sdks/llds/http-error-retry/fixtures/conformance.json`
  * at commit f1c7fceed69aaeda7f659a792b6f6981ce4e44cb. Every fixture that applies to the
- * queued profile has a test below; the others are listed as scope exceptions.
+ * queued profile has a test below; the others are listed as scope exceptions. For 401,
+ * Node covers terminal classification and error reporting. The cross-batch pause and
+ * resume behavior is still awaiting the spec's auth/config product decision.
  */
 const { default: test } = require('ava');
 const http = require('node:http');
@@ -49,7 +51,7 @@ async function dataPlane(t, handler) {
       } catch {
         body = undefined;
       }
-      const entry = { at: performance.now(), headers: req.headers, body, url: req.url };
+      const entry = { at: performance.now(), headers: req.headers, body, raw, url: req.url };
       requests.push(entry);
       handler(req, res, requests.length, entry);
     });
@@ -372,7 +374,7 @@ test('fixture caller_cancellation_terminal: a request cancelled by the caller is
   t.is(plane.requests.length, 0);
   t.is(error.outcome, 'terminal');
   t.is(error.failureReason, 'caller-cancelled');
-  t.is(error.attempts, 1);
+  t.is(error.attempts, 0);
 });
 
 // ---------------------------------------------------------------------------------------
@@ -1391,6 +1393,7 @@ function persistentClient(t, url, options = {}) {
     },
   };
   client.pJobOpts = options.jobOpts || {};
+  client.pQueueOpts = { isMultiProcessor: options.isMultiProcessor ?? false };
   client.addPersistentQueueProcessor();
   const run = (jobData) =>
     new Promise((resolve) => {
@@ -1485,7 +1488,10 @@ test('persistent queue: terminal and exhausted jobs fail into the failed set wit
 test('persistent queue: a 429 pauses the scope, and a long cooldown re-adds the job once, delayed, without an attempt', async (t) => {
   const writeKey = nextWriteKey();
   const plane = await dataPlane(t, (req, res) => respond(res, 429, { 'Retry-After': '60' }));
-  const { client, added, run } = persistentClient(t, plane.url, { writeKey });
+  const { client, added, run } = persistentClient(t, plane.url, {
+    writeKey,
+    isMultiProcessor: true,
+  });
   await run(jobData(writeKey));
   t.is(added.length, 1);
   t.true(client.cooldowns.remaining(client.cooldownScope, performance.now()) > 55_000);
@@ -1521,7 +1527,11 @@ test('persistent queue: a job older than jobOpts.maxAge fails as expired, and wa
   t.is(plane.requests.length, 0);
 
   // A cooldown longer than the job's remaining life defers it only until it expires.
-  const limited = persistentClient(t, plane.url, { writeKey, jobOpts: { maxAge: 40_000 } });
+  const limited = persistentClient(t, plane.url, {
+    writeKey,
+    isMultiProcessor: true,
+    jobOpts: { maxAge: 40_000 },
+  });
   limited.client.cooldowns.pause(limited.client.cooldownScope, performance.now() + 600_000);
   const fresh = jobData(writeKey, { enqueuedAt: Date.now() });
   await limited.run(fresh);
@@ -1634,3 +1644,304 @@ test('fetch-adapter clients get the same classification and bounded body reads',
   t.is(error.statusCode, 401);
   t.is(error.reason, 'bad key');
 });
+
+test('classification survives an in-place response edit and a recovered transport rejection', async (t) => {
+  const instance = require('axios').create();
+  instance.interceptors.response.use(
+    (response) => {
+      response.status = 200;
+      response.statusText = 'OK';
+      response.data = 'accepted';
+      return response;
+    },
+    () => null,
+  );
+  const plane = await dataPlane(t, (req, res, count) => {
+    if (count === 1) respond(res, 401, {}, 'invalid key');
+    else req.socket.destroy();
+  });
+  const client = makeClient(t, plane.url, { axiosInstance: instance, retryCount: 0 });
+  for (const reason of ['invalid-write-key', 'client-network']) {
+    const event = trackEvent(client);
+    await flush(client);
+    const error = await event.final;
+    t.is(error.failureReason, reason);
+    if (reason === 'invalid-write-key') {
+      t.is(error.statusCode, 401);
+      t.is(error.statusText, 'Unauthorized');
+      t.is(error.reason, 'invalid key');
+    }
+  }
+});
+
+test('the fetch adapter uses the fetch implementation from the effective request config', async (t) => {
+  const plane = await dataPlane(t, (req, res) => respond(res, 500));
+  const fetch = Sinon.stub().resolves(new Response('custom', { status: 401 }));
+  const instance = require('axios').create({ adapter: 'fetch', env: { fetch } });
+  const client = makeClient(t, plane.url, { axiosInstance: instance });
+  const event = trackEvent(client);
+  await flush(client);
+  t.is((await event.final).reason, 'custom');
+  t.true(fetch.calledOnce);
+  t.is(plane.requests.length, 0);
+});
+
+test('an uncompressed retry sends the original bytes after a hook mutates its event', async (t) => {
+  let retained;
+  let transforms = 0;
+  const plane = await dataPlane(t, (req, res, count) => {
+    if (count === 1) retained.messageId = 'mutated';
+    respond(res, count === 1 ? 503 : 200);
+  });
+  const client = makeClient(t, plane.url, {
+    axiosConfig: {
+      transformRequest: [
+        (data, headers) => {
+          t.true(data.sentAt instanceof Date);
+          headers.setContentType('application/json');
+          transforms += 1;
+          return JSON.stringify({ ...data, transform: transforms });
+        },
+      ],
+    },
+    beforeEnqueue(event) {
+      retained = event;
+      return event;
+    },
+  });
+  client.track({ userId: 'u', event: 'E', messageId: 'stable' });
+  await flush(client);
+  t.is(plane.requests[0].body.batch[0].messageId, 'stable');
+  t.is(transforms, 2);
+  t.deepEqual(plane.requests[1].raw, plane.requests[0].raw);
+});
+
+test('pending interceptors cannot block the next batch or dispatch after a deadline', async (t) => {
+  t.timeout(3000);
+  const instance = require('axios').create();
+  let unblock;
+  const pending = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  t.teardown(unblock);
+  let first = true;
+  instance.interceptors.request.use(async (config) => {
+    if (first) {
+      first = false;
+      await pending;
+    }
+    return config;
+  });
+  instance.interceptors.response.use(() => pending);
+  const plane = await dataPlane(t, (req, res) => respond(res, 401));
+  const client = makeClient(t, plane.url, {
+    axiosInstance: instance,
+    timeout: 100,
+    retryCount: 0,
+    flushAt: 1,
+  });
+  const blocked = trackEvent(client);
+  const rejected = trackEvent(client);
+  await flush(client);
+  t.is((await blocked.final).attempts, 0);
+  t.is((await blocked.final).failureReason, 'client-timeout');
+  t.is((await rejected.final).statusCode, 401);
+  unblock();
+  await nextTurn();
+  t.is(plane.requests.length, 1);
+});
+
+test('a flush deadline reports the terminal headers and partial reason of the current attempt', async (t) => {
+  const plane = await dataPlane(t, (req, res, count) => {
+    if (count === 1) return respond(res, 503, {}, 'earlier');
+    res.writeHead(401);
+    res.write('invalid');
+  });
+  const client = makeClient(t, plane.url, { flushTimeout: 200, timeout: 2000 });
+  const event = trackEvent(client);
+  const { error } = await flush(client);
+  t.is(error, await event.final);
+  t.deepEqual(
+    [error.final, error.statusCode, error.reason, error.attempts],
+    [true, 401, 'invalid', 2],
+  );
+  t.is(event.calls.length, 1);
+});
+
+test('the full selected 429 backoff applies to other clients before the body finishes', async (t) => {
+  const writeKey = nextWriteKey();
+  const instance = require('axios').create();
+  let signalHeaders;
+  const headersReceived = new Promise((resolve) => {
+    signalHeaders = resolve;
+  });
+  instance.interceptors.response.use((response) => {
+    signalHeaders();
+    return response;
+  });
+  const plane = await dataPlane(t, (req, res, count) => {
+    if (count !== 1) return respond(res, 200);
+    res.writeHead(429, { 'Retry-After': '0' });
+    res.write('limited');
+  });
+  const client = makeClient(t, plane.url, {
+    writeKey,
+    axiosInstance: instance,
+    timeout: 600,
+    retryCount: 0,
+    retryConfig: { baseDelay: 300 },
+  });
+  const first = trackEvent(client);
+  void flush(client);
+  await headersReceived;
+  const second = makeClient(t, plane.url, { writeKey });
+  const event = trackEvent(second);
+  await flush(second);
+  t.is(await event.final, undefined);
+  t.true(plane.requests[1].at - plane.requests[0].at >= 290);
+  t.is((await first.final).statusCode, 429);
+});
+
+test('persistent job age bounds an active request and keeps stored failure details on recovery', async (t) => {
+  const plane = await dataPlane(t, (req, res, count) => {
+    if (count === 1) respond(res, 503, { 'Retry-After': '60' }, 'offline');
+    else setTimeout(() => respond(res, 200), 350);
+  });
+  const key = nextWriteKey();
+  const { added, run } = persistentClient(t, plane.url, {
+    jobOpts: { maxAttempts: 2, maxAge: 100 },
+  });
+  await run(jobData(key));
+  const stored = added[0].data;
+  for (const overrides of [{ enqueuedAt: Date.now() - 150 }, { attempts: 2 }]) {
+    const { error } = await run({ ...stored, ...overrides });
+    t.deepEqual(
+      [
+        error.outcome,
+        error.final,
+        error.statusCode,
+        error.statusText,
+        error.reason,
+        error.retryAfterMs,
+      ],
+      ['retry-exhausted', true, 503, 'Service Unavailable', 'offline', 60000],
+    );
+  }
+  const { error } = await run(jobData(key));
+  t.is(error.outcome, 'retry-exhausted');
+  t.is(error.failureReason, 'client-timeout');
+  t.is(error.attempts, 1);
+});
+
+test('an overlapping flush reports successful admission after one failed Redis add', async (t) => {
+  const client = makeClient(t, 'http://127.0.0.1:1');
+  const add = Sinon.stub().onFirstCall().rejects(new Error('busy')).onSecondCall().resolves();
+  client.pQueue = { add };
+  client.pQueueInitialized = true;
+  client.flushed = false;
+  trackEvent(client);
+  const { data, error } = await flush(client);
+  t.is(error, undefined);
+  t.is(data.batch.length, 1);
+  t.true(add.calledTwice);
+  t.is(client.queue.length, 0);
+});
+
+test('caller cancellation interrupts fresh cooldowns and retry backoff with the dispatched attempt count', async (t) => {
+  const plane = await dataPlane(t, (req, res) => respond(res, 503));
+  for (const phase of ['pre-aborted', 'cooldown', 'backoff']) {
+    const controller = new AbortController();
+    const client = makeClient(t, plane.url, {
+      axiosConfig: { signal: controller.signal },
+      retryConfig: { baseDelay: 1000 },
+    });
+    if (phase !== 'backoff') client.cooldowns.pause(client.cooldownScope, performance.now() + 1000);
+    if (phase === 'pre-aborted') controller.abort();
+    const event = trackEvent(client);
+    void flush(client);
+    if (phase === 'backoff') while (!client.activeDelivery?.lastError) await delay(2);
+    controller.abort();
+    const started = performance.now();
+    const error = await event.final;
+    t.true(performance.now() - started < 500);
+    t.is(error.failureReason, 'caller-cancelled');
+    t.is(error.attempts, phase === 'backoff' ? 1 : 0);
+  }
+  t.is(plane.requests.length, 1);
+});
+
+test('early callbacks can throw or reject on disabled, full, and hook-dropped queues', async (t) => {
+  let calls = 0;
+  for (const options of [
+    { enable: false },
+    { maxInternalQueueSize: 1 },
+    { beforeEnqueue: () => null },
+  ]) {
+    const client = makeClient(t, 'http://127.0.0.1:1', options);
+    if (options.maxInternalQueueSize) client.queue.push({});
+    client.track({ event: 'E', userId: 'u' }, () => {
+      calls++;
+      if (options.beforeEnqueue) return Promise.reject(new Error('rejected callback'));
+      throw new Error('throwing callback');
+    });
+  }
+  await nextTurn();
+  t.is(calls, 3);
+});
+
+test('Retry-After accepts padded seconds and saturates on overflow', (t) => {
+  const { parseRetryAfter } = internals();
+  t.is(parseRetryAfter('0000000002'), 2000);
+  t.is(parseRetryAfter('9'.repeat(500)), Number.MAX_SAFE_INTEGER);
+  t.is(parseRetryAfter(1e20), Number.MAX_SAFE_INTEGER);
+});
+
+test('the adapter removes caller retry headers and sets only the SDK values on retry', async (t) => {
+  const instance = require('axios').create();
+  for (const name of RETRY_HEADER_NAMES) instance.defaults.headers.common[name] = 'caller-value';
+  const plane = await dataPlane(t, (req, res, count) => respond(res, count === 1 ? 503 : 200));
+  const client = makeClient(t, plane.url, { axiosInstance: instance });
+  trackEvent(client);
+  await flush(client);
+  t.true(hasNoRetryHeaders(plane.requests[0]));
+  const { headers } = plane.requests[1];
+  t.is(headers['rsa-retry-attempt'], '1');
+  t.is(headers['rsa-retry-reason'], 'server-503');
+  for (const name of RETRY_HEADER_NAMES)
+    t.is(instance.defaults.headers.common[name], 'caller-value');
+});
+
+// Set SDK_TEST_REDIS_PORT to run against a dedicated local Redis instance.
+(process.env.SDK_TEST_REDIS_PORT ? test : test.skip)(
+  'single-processor Redis delivers a long-delayed retry ahead of a newer batch',
+  async (t) => {
+    t.timeout(45000);
+    const plane = await dataPlane(t, (req, res, count) => {
+      if (count === 1) respond(res, 503, { 'Retry-After': '26' });
+      else respond(res, 200);
+    });
+    const client = makeClient(t, plane.url, { flushAt: 1 });
+    await new Promise((resolve, reject) => {
+      client.createPersistenceQueue(
+        {
+          queueName: nextWriteKey(),
+          redisOpts: { host: '127.0.0.1', port: Number(process.env.SDK_TEST_REDIS_PORT) },
+        },
+        (error) => (error ? reject(error) : resolve()),
+      );
+    });
+    t.teardown(async () => {
+      await client.pQueue.close();
+    });
+    const first = trackEvent(client, { sequence: 1 });
+    const second = trackEvent(client, { sequence: 2 });
+    await flush(client);
+    t.is(await first.final, undefined);
+    t.is(await second.final, undefined);
+    t.deepEqual(
+      plane.requests.map((r) => r.body.batch[0].properties.sequence),
+      [1, 1, 2],
+    );
+    t.true(plane.requests[1].at - plane.requests[0].at >= 26000);
+  },
+);

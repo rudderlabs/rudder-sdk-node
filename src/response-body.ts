@@ -69,6 +69,7 @@ function readNodeStream(
   stream: NodeReadable,
   timeoutMs: number,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<string> {
   const collector = new BodyCollector(maxBytes);
   if (stream.readableEnded || stream.destroyed) {
@@ -79,6 +80,7 @@ function readNodeStream(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (): void => {
       if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
       stream.removeListener('data', onData);
       stream.removeListener('end', finish);
       stream.removeListener('error', finish);
@@ -92,19 +94,23 @@ function readNodeStream(
     stream.on('end', finish);
     stream.on('error', finish);
     stream.on('close', finish);
-    timer = setTimeout(
-      () => {
-        // A half-read socket must not go back to the connection pool.
-        stream.destroy();
-        finish();
-      },
-      Math.max(0, timeoutMs),
-    );
+    const stop = (): void => {
+      stream.destroy();
+      finish();
+    };
+    timer = setTimeout(stop, Math.max(0, timeoutMs));
+    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) stop();
     stream.resume?.();
   });
 }
 
-function readWebStream(stream: WebStream, timeoutMs: number, maxBytes: number): Promise<string> {
+function readWebStream(
+  stream: WebStream,
+  timeoutMs: number,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string> {
   const collector = new BodyCollector(maxBytes);
   let reader: WebReader;
   try {
@@ -119,17 +125,18 @@ function readWebStream(stream: WebStream, timeoutMs: number, maxBytes: number): 
     const finish = (): void => {
       if (finished) return;
       finished = true;
+      signal?.removeEventListener('abort', stop);
       clearTimeout(timer);
       resolve(collector.text());
     };
     // One deadline for the whole read: cancel the reader, which ends a pending read.
-    const timer = setTimeout(
-      () => {
-        reader.cancel().catch(() => {});
-        finish();
-      },
-      Math.max(0, timeoutMs),
-    );
+    const stop = (): void => {
+      reader.cancel().catch(ignoreError);
+      finish();
+    };
+    const timer = setTimeout(stop, Math.max(0, timeoutMs));
+    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) stop();
     const pump = async (): Promise<void> => {
       try {
         while (!finished) {
@@ -155,6 +162,7 @@ export async function readBoundedBody(
   data: unknown,
   timeoutMs: number,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<string> {
   try {
     if (data === undefined || data === null) return '';
@@ -165,8 +173,8 @@ export async function readBoundedBody(
     if (data instanceof ArrayBuffer) {
       return Buffer.from(data).subarray(0, maxBytes).toString('utf8');
     }
-    if (isNodeReadable(data)) return await readNodeStream(data, timeoutMs, maxBytes);
-    if (isWebStream(data)) return await readWebStream(data, timeoutMs, maxBytes);
+    if (isNodeReadable(data)) return await readNodeStream(data, timeoutMs, maxBytes, signal);
+    if (isWebStream(data)) return await readWebStream(data, timeoutMs, maxBytes, signal);
     return (JSON.stringify(data) ?? '').slice(0, maxBytes);
   } catch {
     return '';
