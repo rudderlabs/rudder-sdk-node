@@ -91,13 +91,47 @@ v4.0.0 preserves the existing analytics API, wire payloads, and both `import Ana
 - **Required `dataPlaneUrl`**: removed the default `https://hosted.rudderlabs.com` fallback. `new Analytics(writeKey, { dataPlaneUrl })` now requires a non-empty `dataPlaneUrl` (or legacy `host` alias) and throws an `AssertionError` naming `dataPlaneUrl` when missing or blank. Because `constructorOptions` is now a union type enforcing `dataPlaneUrl` or `host`, TypeScript consumers that previously wrote `interface AppOptions extends constructorOptions` should use an intersection type instead (for example, `type AppOptions = constructorOptions & { appName: string }`).
   - Supply a URL even when initializing with `enable: false`. To use the legacy `host` option, omit `dataPlaneUrl` or leave it `undefined`. An explicit `null` or empty string fails validation even when `host` is set. A scheme alone (such as `https://`) also fails validation.
   - In TypeScript, validate environment variables before passing them to the constructor. For example, `const url = process.env.DATA_PLANE_URL; if (!url) throw new Error('DATA_PLANE_URL is required');` narrows `url` to `string` for `new Analytics(writeKey, { dataPlaneUrl: url })`.
-- **Generated TypeScript declarations**: declarations are generated from strict TypeScript source instead of a handwritten `index.d.ts`. `FlushCallback` types `data` as `BatchPayload | Uint8Array`, and Axios options use strict `axios` / `axios-retry` types.
-- **`flush()` return type**: `flush()` now resolves to `FlushData | undefined` instead of `void`. The runtime behavior is unchanged, but typed callers that declare `Promise<void>` no longer compile. For example, `(): Promise<void> => client.flush()` fails. Use `async (): Promise<void> => { await client.flush(); }` or widen the declared type.
+- **Generated TypeScript declarations**: declarations are generated from strict TypeScript source instead of a handwritten `index.d.ts`. `FlushCallback` types `data` as `BatchPayload | Uint8Array`, and Axios options use strict `axios` types.
+- **`flush()` return type**: `flush()` now resolves to `FlushData | undefined` instead of `void`. Typed callers that declare `Promise<void>` no longer compile. For example, `(): Promise<void> => client.flush()` fails. Use `async (): Promise<void> => { await client.flush(); }` or widen the declared type.
+- **SDK-owned retries replace `axios-retry`**: the SDK implements the shared RudderStack HTTP retry policy itself, and `axios-retry` is no longer a dependency. See [Retries and failed deliveries](#retries-and-failed-deliveries).
+  - `axiosRetryConfig` is removed. TypeScript callers get a compile error; JavaScript callers get a warning, and the option is ignored. Use `retryConfig` instead. Its values are clamped to SDK-owned bounds.
+  - `retryCount` still sets the number of retries (default 3, now at most 10). `retryConfig.maxRetries` wins when both are set.
+  - Status policy: `400`, `401`, `403`, `404`, `413`, `415`, `422`, and unfollowed `1xx`/`3xx` responses are not retried. `408`, `429`, other `4xx`, all `5xx`, timeouts, and network errors are retried. Before v4, other `4xx` statuses were not retried.
+  - `Retry-After` (delay-seconds) is a minimum delay for every retryable response. A `429` pauses every client in the process that sends to the same data plane URL and write key. Without `Retry-After`, a `429` waits at least 30 seconds.
+  - Retry attempts send the `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason` headers. The first attempt sends none.
+  - A batch stops retrying after `retryConfig.maxRetries` retries or `retryConfig.maxElapsedRetryTime` (5 minutes) from its first attempt, whichever comes first.
+  - If you pass your own `axiosInstance` with `axios-retry` attached, the SDK turns `axios-retry` off for its requests, so retries are not doubled. The SDK also accepts every status in its requests (`validateStatus`) and reads the response as a stream.
+  - The SDK classifies the response that the Axios adapter returns. A response interceptor that replaces the response (for example with `response.data`) does not change the outcome.
+  - An abort `signal` in `axiosConfig` or on your `axiosInstance` still cancels the SDK's requests. A cancelled batch fails with `failureReason: 'caller-cancelled'` and is not retried.
+- **Default request timeout**: each HTTP attempt now times out after 10 seconds by default. `timeout: false` and `timeout: 0` no longer turn the timeout off; they select the default. Each attempt is also bounded by the time left in the batch's retry budget.
+- **`flush()` returns within one retry cycle**: `flush()` waits at most `flushTimeout` (45 seconds by default, always under a minute). A batch that is still failing then keeps retrying in the background within its budget. `flush()` still never rejects.
+- **Failure details in callbacks**: event callbacks, `errorHandler`, and the `flush()` callback receive a `DeliveryError` instead of an Axios error. Read `error.statusCode` instead of `error.response.status`.
+  - `DeliveryError` has `statusCode`, `statusText`, `reason` (the server's reason from the response body), `failureReason` (for example `invalid-write-key` or `server-503`), `outcome`, `final`, `attempts`, `retryAfterMs`, and `code` (for example `ECONNREFUSED`).
+  - A transport failure keeps the credential-redacted Axios error as `error.cause`.
+  - The `AnalyticsError` type no longer has `response` or `config`.
+- **The `flush()` callback receives failures**: `flush(callback)` passes the newest failed batch's error as the first argument. This includes a batch that an earlier flush (for example, the first `track()`) started while `flush()` waited. If `flush()` stops waiting while a batch is still retrying, the error has `outcome: 'retrying'` and `final: false`. With the persistent queue, it passes the error of a failed Redis add; the events stay in memory for the next flush. Before v4, the callback never got an error. A `util.promisify(client.flush)` wrapper now rejects in these cases.
+- **One final outcome per event, after at most one non-final failure per `flush()`**: callbacks do not run for each failed attempt.
+  - An event callback gets exactly one final outcome: success (no error), or a `DeliveryError` with `final: true` when the batch is rejected or out of retries.
+  - `errorHandler` gets only failures. It gets one final failure for each batch that is not delivered, and nothing when a batch is delivered.
+  - If `flush()` stops waiting while a batch has a failed attempt, both first get that newest failure with `outcome: 'retrying'` and `final: false`. The batch keeps retrying in the background. Use the event callback to learn whether a background retry delivered the batch.
+  - The callback data of a non-final failure is a copy. Changing it does not change the retried payload.
+  - With the persistent queue, the event callbacks get the outcome of the Redis job, and `errorHandler` gets only a failed Redis add. See [Retries with the persistent queue](#retries-with-the-persistent-queue).
+
+  An event callback can therefore run twice:
+  - success only, or a final failure only;
+  - a non-final failure, then success: a background retry delivered the batch;
+  - a non-final failure, then a final failure: the background retries also failed.
+  - A later `flush()` that stops waiting reports a non-final failure again only if a newer attempt failed. A batch with no failed attempt yet gets no non-final failure.
+  - Do not resend events from a callback unless `error.final` is `true`. Otherwise the data plane can receive them twice.
+  - A callback that throws or rejects is logged. It does not affect delivery, the process, or the other callbacks of the batch. This includes the `flush()` callback of an empty or disabled client.
+
+- **Persistent queue retries**: see [Retries with the persistent queue](#retries-with-the-persistent-queue).
 
 ### Key improvements in v4
 
 - Native ESM and first-class CommonJS support, plus Deno type checking without `@ts-ignore` or `--allow-read`.
-- Direct runtime dependencies reduced from 10 to 3 (`axios`, `axios-retry`, `ms`, plus optional `bull`), removing legacy CJS micro-dependencies and reducing install size and alert churn.
+- Direct runtime dependencies reduced from 10 to 2 (`axios`, `ms`, plus optional `bull`), removing legacy CJS micro-dependencies and reducing install size and alert churn.
+- The SDK implements the shared RudderStack HTTP error and retry policy: status classification, `Retry-After`, a shared `429` pause, retry metadata headers, bounded budgets, and failure details.
 
 ## Using the SDK with Deno
 
@@ -113,23 +147,25 @@ Deno can resend timed-out requests, and queue recovery and shutdown have known l
 
 `dataPlaneUrl` is required during SDK initialization. All other parameters are optional.
 
-| Name                   | Type     | Default value | Description                                                                                       |
-| :--------------------- | :------- | :------------ | :------------------------------------------------------------------------------------------------ |
-| `dataPlaneUrl`         | String   | *Required*    | Required data plane URL (no default host). Throws `AssertionError` when missing or blank.         |
-| `path`                 | String   | `/v1/batch`                     | Path to batch endpoint.                                                                           |
-| `flushAt`              | Number   | 20                              | The number of events to be flushed when reached this limit.                                       |
-| `flushInterval`        | Number   | 10000                           | The maximum timespan (in milliseconds) after which the events from the in-memory queue is flushed |
-| `maxQueueSize`         | Number   | 460800(500kb)                   | Maximum size in bytes (UTF-8, including the batch envelope) of a batch request body               |
-| `maxInternalQueueSize` | Number   | 20000                           | The maximum length of the in-memory queue                                                         |
-| `logLevel`             | String   | 'info'                          | Log level. `Ex: 'debug', 'error'`                                                                 |
-| `axiosConfig`          | Object   | N/A                             | Axios config                                                                                      |
-| `axiosInstance`        | Object   | N/A                             | Axios instance                                                                                    |
-| `axiosRetryConfig`     | Object   | N/A                             | Axios retry configuration                                                                         |
-| `retryCount`           | Number   | 3                               | Number of times requests will be retried by axios if failed                                       |
-| `errorHandler`         | Function | N/A                             | Called when a server request or persistent-queue add fails; without it, the latter is only logged |
-| `gzip`                 | Boolean  | true                            | Whether to compress request with gzip or not                                                      |
-| `beforeEnqueue`        | Function | N/A                             | Edits or drops each event before it is queued. See [Before-enqueue hook](#before-enqueue-hook)    |
-| `beforeEnqueueOnError` | String   | 'send'                          | `'send'` the original event or `'drop'` it when `beforeEnqueue` fails                             |
+| Name                   | Type             | Default value | Description                                                                                                         |
+| :--------------------- | :--------------- | :------------ | :------------------------------------------------------------------------------------------------------------------ |
+| `dataPlaneUrl`         | String           | _Required_    | Required data plane URL (no default host). Throws `AssertionError` when missing or blank.                           |
+| `path`                 | String           | `/v1/batch`   | Path to batch endpoint.                                                                                             |
+| `flushAt`              | Number           | 20            | The number of events to be flushed when reached this limit.                                                         |
+| `flushInterval`        | Number           | 10000         | The maximum timespan (in milliseconds) after which the events from the in-memory queue is flushed                   |
+| `maxQueueSize`         | Number           | 460800(500kb) | Maximum size in bytes (UTF-8, including the batch envelope) of a batch request body                                 |
+| `maxInternalQueueSize` | Number           | 20000         | The maximum length of the in-memory queue                                                                           |
+| `logLevel`             | String           | 'info'        | Log level. `Ex: 'debug', 'error'`                                                                                   |
+| `timeout`              | Number or String | 10000         | Timeout of each HTTP attempt, in ms or as a string such as `'10s'`                                                  |
+| `flushTimeout`         | Number           | 45000         | The longest `flush()` waits, in ms (100–59000). See [Retries and failed deliveries](#retries-and-failed-deliveries) |
+| `retryConfig`          | Object           | See below     | Retry settings. See [Retries and failed deliveries](#retries-and-failed-deliveries)                                 |
+| `retryCount`           | Number           | 3             | Shorthand for `retryConfig.maxRetries`                                                                              |
+| `axiosConfig`          | Object           | N/A           | Axios config                                                                                                        |
+| `axiosInstance`        | Object           | N/A           | Axios instance                                                                                                      |
+| `errorHandler`         | Function         | N/A           | Called once when a batch is not delivered, and when a persistent-queue add fails                                    |
+| `gzip`                 | Boolean          | true          | Whether to compress request with gzip or not                                                                        |
+| `beforeEnqueue`        | Function         | N/A           | Edits or drops each event before it is queued. See [Before-enqueue hook](#before-enqueue-hook)                      |
+| `beforeEnqueueOnError` | String           | 'send'        | `'send'` the original event or `'drop'` it when `beforeEnqueue` fails                                               |
 
 ## Before-enqueue hook
 
@@ -156,10 +192,72 @@ If the hook throws, returns anything other than an event or `null`, or returns a
 
 The hook may change `messageId`; the changed value is kept. If it is missing or empty, the original is restored without a warning. Changes to `channel` and `context.library` are reverted with one warning. A non-function `beforeEnqueue` or a `beforeEnqueueOnError` other than `'send'` or `'drop'` throws when the client is created.
 
-Retry hooks in `axiosRetryConfig` receive credential-redacted error and request snapshots.
-The snapshots omit authentication, raw requests, agents, functions, and other live transport objects.
-Payload buffers and nested diagnostic data are independent copies. Changes to snapshot fields do not
-change the live retry request. Retry decisions, delays, and asynchronous hook results still apply.
+## Retries and failed deliveries
+
+The SDK follows the shared RudderStack HTTP error and retry policy for queued SDKs.
+
+- `2xx` responses complete the batch.
+- `400`, `401`, `403`, `404`, `413`, `415`, `422`, and unfollowed `1xx`/`3xx` responses are terminal. The SDK does not resend the unchanged batch.
+- `408`, `429`, other `4xx`, all `5xx`, timeouts, and network errors are retried with exponential backoff and positive jitter.
+- A delay-seconds `Retry-After` header is the minimum delay before the next attempt. HTTP-date values are not supported and fall back to the backoff.
+- A `429` pauses delivery for its data plane URL and write key, for every client in the process. Waiting for the pause does not count as an attempt.
+- Every retry sends the same payload with the same `messageId`, and the `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason` headers.
+
+The SDK uses the HTTP status and headers as soon as they arrive. For diagnostics it decodes at most the first 65,536 bytes (64 KiB) of the body. If a custom Axios adapter supplies a parsed object, the SDK takes the same UTF-8 byte limit from its `error`, `message`, or `reason` string, including a nested `message`. The original wire bytes are unavailable in that case.
+
+`retryConfig` options. All durations are in milliseconds. Out-of-range values are clamped.
+
+| Name                     | Default | Bounds           | Description                                                           |
+| :----------------------- | :------ | :--------------- | :-------------------------------------------------------------------- |
+| `maxRetries`             | 3       | 0–10             | Retries after the first attempt                                       |
+| `maxElapsedRetryTime`    | 300000  | 100–600000       | Time from a batch's first attempt after which it is not retried again |
+| `baseDelay`              | 100     | 10–30000         | Delay before the first retry; each later retry doubles it             |
+| `maxBackoffDelay`        | 30000   | baseDelay–300000 | Upper bound of the backoff. `Retry-After` can exceed it               |
+| `jitterRatio`            | 0.2     | 0–1              | Random extra delay, as a ratio of the delay                           |
+| `rateLimitFallbackDelay` | 30000   | 100–300000       | Minimum delay after a `429` without a usable `Retry-After`            |
+
+`flush()` waits at most `flushTimeout` (45 seconds by default, always under a minute), then returns. A batch that is still failing keeps retrying in the background until it is delivered, rejected, or out of retries. `flush()` never rejects, and the SDK never exits the process or sets its exit code.
+
+When a batch is not delivered, its event callbacks and `errorHandler` receive one final `DeliveryError` (`final: true`). If `flush()` stops waiting while the batch has a failed attempt, they first receive that failure as non-final (`outcome: 'retrying'`, `final: false`); the final outcome follows when the background retries end, and it can be a success. The `flush()` callback receives the newest failure, or an error with `outcome: 'retrying'` when `flush()` stopped waiting before any attempt failed. Do not resend events for a non-final error. The persistent queue does not send non-final errors: `flush()` returns once the batches are in Redis.
+
+```js
+const client = new Analytics(WRITE_KEY, {
+  dataPlaneUrl: DATA_PLANE_URL,
+  errorHandler: (error) => {
+    // For example: "RudderStack rejected the batch (invalid-write-key): HTTP 401 Unauthorized: Invalid write key"
+    console.error(error.message, error.statusCode, error.statusText, error.reason);
+    if (error.final === false) {
+      // The SDK is still retrying this batch; a final outcome follows.
+    }
+  },
+});
+
+client.flush((error) => {
+  if (error?.final === false) {
+    // flush() stopped waiting; the SDK keeps retrying in the background.
+  } else if (error) {
+    // error.outcome is 'terminal' or 'retry-exhausted'.
+    process.exitCode = 1; // The app decides; the SDK never changes the exit code.
+  }
+});
+```
+
+`DeliveryError` fields:
+
+| Field           | Description                                                                                  |
+| :-------------- | :------------------------------------------------------------------------------------------- |
+| `outcome`       | `terminal`, `retry-exhausted`, or `retrying` (non-final: the SDK is still retrying)          |
+| `final`         | `false` for a `retrying` error; `true` when delivery has ended and no other callback follows |
+| `failureReason` | Reason of the last attempt, for example `invalid-write-key`, `server-503`, `client-timeout`  |
+| `statusCode`    | HTTP status code of the last attempt, when the server responded                              |
+| `statusText`    | HTTP status text of the last attempt, when the server responded                              |
+| `reason`        | Up to 1024 UTF-16 code units of the server reason, followed by `…` when truncated            |
+| `attempts`      | HTTP attempts made for the batch                                                             |
+| `retryAfterMs`  | The server's `Retry-After` delay, when it sent one                                           |
+| `code`          | Transport error code, such as `ECONNREFUSED`, when there was no response                     |
+| `cause`         | The credential-redacted transport error, when there was no response                          |
+
+`DeliveryError` is a named export of the ESM build and `Analytics.DeliveryError` in both builds.
 
 ## Supported calls
 
@@ -195,6 +293,18 @@ To initialize the data persistence queue, you need to call the `createPersistenc
 > **If you do not call `createPersistenceQueue` after initializing the SDK, the SDK will not implement data persistence.**
 
 Read the detailed [documentation](https://www.rudderstack.com/docs/stream-sources/rudderstack-sdk-integration-guides/rudderstack-node-sdk/#nodejs-sdk-data-persistence) for more information on `createPersistenceQueue` and the other [configurable parameters](https://www.rudderstack.com/docs/stream-sources/rudderstack-sdk-integration-guides/rudderstack-node-sdk/#configurable-parameters).
+
+### Retries with the persistent queue
+
+The Redis-backed queue uses the durable-queue profile of the shared retry policy. Retry state is stored in each job, so it survives a restart of the process.
+
+- Each job run makes at most one HTTP attempt. A retryable failure adds the job back to the front of the queue with its attempt count, retry reason, first and last attempt times, and the earliest time of the next attempt.
+- The delay before the next attempt is `min(30 s, 2^attempts s)` with positive jitter, raised to `Retry-After` and to the `429` fallback delay. With one processor, the retry keeps its place ahead of newer batches while Bull renews its lock. With multiple processors, a wait longer than 25 seconds releases the worker and schedules a delayed job. Waiting does not count as an attempt.
+- A job is kept for `jobOpts.maxAge` milliseconds (default 24 hours) from when it was first added. Waiting for a `429` pause does not count an attempt, but the job's age keeps counting. An older job fails with `outcome: 'retry-exhausted'`. Jobs stored by v3 count their age from their first run in v4.
+- Terminal responses, expired jobs, and jobs that reach `jobOpts.maxAttempts` (default 10) fail into Bull's failed set with a `DeliveryError`. The event callbacks of the job get the same error. No event is dropped silently. `errorHandler` is not called for job failures; listen to Bull's `failed` event or the event callbacks.
+- A `429` pauses the data plane URL and the write key that the job is sent with, also when the job has no attempt left. The pause is kept in the memory of each process. It is not stored in Redis and is not shared between processes (`isMultiProcessor`).
+- When the queue starts, the active job of a previous process is added back with its attempt count and retry state.
+- Retry attempts send the retry headers, computed from the stored retry state.
 
 ### Event flow
 
