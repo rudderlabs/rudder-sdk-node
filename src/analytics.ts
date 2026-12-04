@@ -32,6 +32,7 @@ import {
   MIN_REQUEST_TIMEOUT,
   resolveRetryConfig,
   sharedCooldownRegistry,
+  timerDelay,
 } from './retry.js';
 import type { CooldownRegistry, DeliveryDecision, DeliveryOutcome, RetryConfig } from './retry.js';
 import { cloneDeep } from './utils/clone-deep.js';
@@ -92,11 +93,12 @@ const BATCH_ENVELOPE_BYTES = Buffer.byteLength(
   JSON.stringify({ batch: [], timestamp: new Date(0), sentAt: new Date(0) }),
 );
 
-// Returned by _flushBatch() when the persistent queue rejected the batch, so flush()
-// stops instead of retrying the re-queued events straight away.
+// Returned by _flushBatch() when the persistent queue is not ready, so flush() stops
+// instead of retrying the queued events straight away.
 const BATCH_NOT_SENT = Symbol('batch not sent');
 
-type BatchOutcome = { data?: FlushData; error?: AnalyticsError };
+// `retained`: the batch went back to the in-memory queue (the persistent queue rejected it).
+type BatchOutcome = { data?: FlushData; error?: AnalyticsError; retained?: boolean };
 type FlushBatchResult = BatchOutcome | typeof BATCH_NOT_SENT | undefined;
 type DrainResult = { data?: FlushData; error?: AnalyticsError };
 
@@ -104,6 +106,8 @@ type DrainResult = { data?: FlushData; error?: AnalyticsError };
 const MAX_REASON_BODY_BYTES = 4096;
 // The longest a persistent-queue job waits inside the processor, under Bull's 30 s lock.
 const MAX_JOB_WAIT_MS = 25_000;
+// How long a persistent-queue job is kept before it fails as expired (`jobOpts.maxAge`).
+const DEFAULT_JOB_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** One HTTP attempt, classified from its status and headers (or its transport failure). */
 type AttemptResult = {
@@ -139,7 +143,7 @@ const defaultRetryTiming: RetryTiming = {
   sleep: (ms) =>
     // eslint-disable-next-line compat/compat
     new Promise((resolve) => {
-      setTimeout(resolve, Math.max(0, ms));
+      setTimeout(resolve, timerDelay(ms));
     }),
   random: () => Math.random(),
 };
@@ -160,6 +164,14 @@ function attemptError(
     code: result.code,
     cause: result.cause,
   });
+}
+
+/** A copy of a batch payload, so a callback cannot change the bytes of a later retry. */
+function detachPayload(data: FlushData): FlushData {
+  if (data instanceof Uint8Array) {
+    return Uint8Array.prototype.slice.call(data) as Uint8Array;
+  }
+  return cloneDeep(data);
 }
 
 // Every status resolves: the SDK classifies responses itself.
@@ -645,6 +657,7 @@ export class Analytics {
 
     payloadQueue.process((job, done) => {
       const maxAttempts = jobOpts.maxAttempts || 10;
+      const maxAge = jobOpts.maxAge || DEFAULT_JOB_MAX_AGE_MS;
 
       const jobData = this._deserializeJobData(job);
       if (!jobData) {
@@ -679,10 +692,21 @@ export class Analytics {
         return;
       }
 
-      const requeue = (result: string): void => {
+      // Jobs stored before v4 have no enqueue time: their age counts from now.
+      jobData.enqueuedAt = jobData.enqueuedAt ?? Date.now();
+      const expiresAt = jobData.enqueuedAt + maxAge;
+      // The 429 cooldown of the write key the job is sent with.
+      const username = jobData.request.auth?.username;
+      const scope = username ? `${this.host}\u0000${username}` : this.cooldownScope;
+
+      const requeue = (result: string, delayMs = 0): void => {
         // LIFO keeps the retried batch ahead of newer ones. Callbacks stay mapped (same jobId).
+        // A long wait becomes a Bull delay, so the job does not hold the processor or its lock.
         payloadQueue
-          .add(this._getDataForPersistenceQueue(jobData), { lifo: true })
+          .add(
+            this._getDataForPersistenceQueue(jobData),
+            delayMs > 0 ? { lifo: true, delay: Math.ceil(delayMs) } : { lifo: true },
+          )
           .then(() => {
             done(null, result);
           })
@@ -718,9 +742,21 @@ export class Analytics {
           requestHeaders,
           req.auth ? { username: req.auth.username, password: req.auth.password ?? '' } : undefined,
           this.requestTimeout,
+          scope,
         );
         const { decision } = result;
         const attempts = jobData.attempts + 1;
+        const legacyBackoff = Math.min(30_000, 2 ** jobData.attempts * 1000);
+        const delay = computeRetryDelay(
+          { ...this.retryConfig, baseDelay: legacyBackoff, maxBackoffDelay: legacyBackoff },
+          0,
+          decision,
+          this.retryTiming.random(),
+        );
+        if (decision.statusCode === 429) {
+          // Pause the scope even when this job has no attempt left.
+          this.cooldowns.pause(scope, this.retryTiming.now() + delay);
+        }
         if (decision.classification === 'success') {
           // Clean up callbacks after successful processing
           this.pCallbacksMap.delete(jobData.jobId);
@@ -735,16 +771,6 @@ export class Analytics {
           fail(error);
           return;
         }
-        const legacyBackoff = Math.min(30_000, 2 ** jobData.attempts * 1000);
-        const delay = computeRetryDelay(
-          { ...this.retryConfig, baseDelay: legacyBackoff, maxBackoffDelay: legacyBackoff },
-          0,
-          decision,
-          this.retryTiming.random(),
-        );
-        if (decision.statusCode === 429) {
-          this.cooldowns.pause(this.cooldownScope, this.retryTiming.now() + delay);
-        }
         const reason = decision.reason ?? 'client-unknown';
         this.logger.debug(`Request retry attempt ${attempts} (${reason})`);
         jobData.attempts = attempts;
@@ -758,13 +784,29 @@ export class Analytics {
       };
 
       // Wait for the job's retry time and any 429 cooldown of the scope. Waiting does not
-      // count an attempt. A wait longer than Bull's lock re-adds the job unchanged.
+      // count an attempt, but the job's age keeps counting: an expired job fails. A wait
+      // longer than Bull's lock re-adds the job once, delayed until it is due.
       const waitedSince = Date.now();
       const waitUntilDue = (): void => {
-        const wait = Math.max(
-          (jobData.retry?.retryAt ?? 0) - Date.now(),
-          this.cooldowns.remaining(this.cooldownScope, this.retryTiming.now()),
-          0,
+        const now = Date.now();
+        if (now >= expiresAt) {
+          const reason = jobData.retry?.reason ?? 'event-expired';
+          const error = new DeliveryError({
+            outcome: 'retry-exhausted',
+            failureReason: reason,
+            attempts: jobData.attempts,
+          });
+          this.logger.error(`job : ${jobData.description} expired: ${error.message}`);
+          fail(error);
+          return;
+        }
+        const wait = Math.min(
+          Math.max(
+            (jobData.retry?.retryAt ?? 0) - now,
+            this.cooldowns.remaining(scope, this.retryTiming.now()),
+            0,
+          ),
+          expiresAt - now,
         );
         if (wait <= 0) {
           send().catch((error: AnalyticsError) => {
@@ -772,12 +814,8 @@ export class Analytics {
           });
           return;
         }
-        const waited = Date.now() - waitedSince;
-        if (waited + wait > MAX_JOB_WAIT_MS) {
-          setTimeout(
-            () => requeue(`job : ${jobData.description} deferred`),
-            Math.max(0, MAX_JOB_WAIT_MS - waited),
-          );
+        if (now - waitedSince + wait > MAX_JOB_WAIT_MS) {
+          requeue(`job : ${jobData.description} deferred`, wait);
           return;
         }
         setTimeout(waitUntilDue, wait);
@@ -861,8 +899,8 @@ export class Analytics {
                         return;
                       }
 
-                      jobData.attempts = 0;
-                      // Note: callbacks will be empty for requeued jobs after restart
+                      // Keep the attempt count with the retry state, so the restart does not
+                      // reset the retry budget. Callbacks are empty after a restart.
                       queue
                         .add(this._getDataForPersistenceQueue(jobData), { lifo: true })
                         .then(() => {
@@ -1246,7 +1284,9 @@ export class Analytics {
     const flushCallback = callback || noop;
 
     if (!this.enable) {
-      scheduleImmediate(flushCallback);
+      scheduleImmediate(() => {
+        invokeUserCallback(this.logger, 'flush callback', flushCallback);
+      });
       return Promise.resolve(undefined);
     }
 
@@ -1264,7 +1304,9 @@ export class Analytics {
 
     if (this.queue.length === 0 && !this.flushing && !this.nextFlush) {
       this.logger.debug('queue is empty, nothing to flush');
-      scheduleImmediate(flushCallback);
+      scheduleImmediate(() => {
+        invokeUserCallback(this.logger, 'flush callback', flushCallback);
+      });
       return Promise.resolve(undefined);
     }
 
@@ -1342,9 +1384,12 @@ export class Analytics {
     if (!this.flushing) {
       return this._startDrain();
     }
-    this.nextFlush = this.flushing.then(() => {
+    // A caller waiting here may have events in the running drain: report its failure too,
+    // unless the next drain has a newer one.
+    this.nextFlush = this.flushing.then(async (current) => {
       this.nextFlush = null;
-      return this._startDrain();
+      const next = await this._startDrain();
+      return { data: next.data ?? current.data, error: next.error ?? current.error };
     });
     return this.nextFlush;
   }
@@ -1400,6 +1445,10 @@ export class Analytics {
       if (sent === BATCH_NOT_SENT) {
         break;
       }
+      if (sent?.retained) {
+        result.error = sent.error;
+        break;
+      }
       if (sent?.error) {
         result.error = sent.error;
       } else if (sent?.data) {
@@ -1444,10 +1493,10 @@ export class Analytics {
 
     // Event callbacks get one final outcome, and before it at most one non-final failure per
     // flush() that stopped waiting. A throwing callback does not skip the others.
-    const done = (err?: AnalyticsError): void => {
+    const done = (err?: AnalyticsError, callbackData: FlushData = data): void => {
       scheduleImmediate(() => {
         callbacks.forEach((eventCallback) => {
-          invokeUserCallback(this.logger, 'event callback', eventCallback, err, data);
+          invokeUserCallback(this.logger, 'event callback', eventCallback, err, callbackData);
         });
       });
     };
@@ -1481,6 +1530,7 @@ export class Analytics {
         description: `node-${md5Hex(JSON.stringify(request))}-${jobId}`,
         request,
         attempts: 0,
+        enqueuedAt: Date.now(),
       };
       // Store callbacks in memory map (v3.0.0 security fix - no more serialize-javascript)
       this.pCallbacksMap.set(jobId, callbacks);
@@ -1517,13 +1567,15 @@ export class Analytics {
           // The items are back in the queue for the retry above; report the error
           // instead of rejecting, so flush() stops here rather than retrying at once.
           void this._callErrorHandler(error);
-          return BATCH_NOT_SENT;
+          return { error, retained: true };
         });
     }
 
     const notifyRetrying = (retrying: DeliveryError): void => {
       this.logger.warn(retrying.message);
-      done(retrying);
+      // The batch is still being retried: callbacks get a copy, so a change to it cannot
+      // reach the payload of the next attempt.
+      done(retrying, detachPayload(data));
       void this._callErrorHandler(retrying);
     };
     const error = await this._deliver(data, headers, notifyRetrying);
@@ -1609,13 +1661,13 @@ export class Analytics {
             )
           : {};
         lastAttemptAt = attemptStart;
-        const remaining = deadline - attemptStart;
-        const timeout = Math.min(this.requestTimeout, remaining);
+        const timeout = Math.min(this.requestTimeout, deadline - attemptStart);
         const result = await this._attempt(
           body,
           { ...baseHeaders, ...retryHeaders },
           auth,
           timeout,
+          this.cooldownScope,
         );
         attempts += 1;
         last = result;
@@ -1626,10 +1678,6 @@ export class Analytics {
         }
         active.lastError = attemptError(result, 'retrying', attempts);
         this.logger.debug(`delivery attempt ${attempts} failed: ${decision.reason}`);
-        // The elapsed budget, not the request timeout, ended this attempt: no more retries.
-        if (decision.reason === 'client-timeout' && remaining <= this.requestTimeout) {
-          return exhausted();
-        }
         const delay = computeRetryDelay(config, attempts - 1, decision, timing.random());
         if (decision.statusCode === 429) {
           // Pause the scope even when this batch has no retry left.
@@ -1648,6 +1696,27 @@ export class Analytics {
   }
 
   /**
+   * The adapter of the Axios client, so an attempt can see the response before a caller
+   * interceptor replaces it. Undefined for a client without Axios defaults (a stub).
+   *
+   * @internal
+   */
+  private _resolveAdapter():
+    ((config: InternalAxiosRequestConfig) => Promise<AxiosResponse>) | undefined {
+    const defaults = (this.axiosInstance as { defaults?: { adapter?: unknown } }).defaults;
+    if (!defaults || typeof defaults !== 'object') {
+      return undefined;
+    }
+    try {
+      return axios.getAdapter(
+        (defaults.adapter ?? axios.defaults.adapter) as Parameters<typeof axios.getAdapter>[0],
+      ) as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Make one HTTP attempt and classify it from the status line and headers. The SDK owns
    * retries, so a retry interceptor on a caller's Axios client is turned off, and every
    * status resolves. The body is read only for the server's reason, within the attempt's
@@ -1660,21 +1729,33 @@ export class Analytics {
     headers: Record<string, string>,
     auth: { username: string; password: string } | undefined,
     timeoutMs: number,
+    scope: string,
   ): Promise<AttemptResult> {
     const timing = this.retryTiming;
     const startedAt = timing.now();
     const controller = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(
-      () => {
-        timedOut = true;
-        controller.abort();
-      },
-      Math.max(0, timeoutMs),
-    );
+    // Keep a caller's cancellation signal (from `axiosConfig`) next to the SDK deadline.
+    const callerSignal = (this.axiosInstance as { defaults?: { signal?: unknown } }).defaults
+      ?.signal as AbortSignal | undefined;
+    const abortForCaller = (): void => controller.abort();
+    if (callerSignal && typeof callerSignal.addEventListener === 'function') {
+      if (callerSignal.aborted) controller.abort();
+      else callerSignal.addEventListener('abort', abortForCaller, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timerDelay(timeoutMs));
     try {
       let response: AxiosResponse | undefined;
+      // The response as the adapter returned it, before any caller interceptor changes it.
+      let wireResponse: AxiosResponse | undefined;
+      const adapter = this._resolveAdapter();
       try {
+        if (controller.signal.aborted) {
+          throw new axios.CanceledError('canceled');
+        }
         const config: AxiosRequestConfig & Record<string, unknown> = {
           auth,
           headers,
@@ -1682,13 +1763,32 @@ export class Analytics {
           signal: controller.signal,
           responseType: 'stream',
           validateStatus: acceptEveryStatus,
+          ...(adapter && {
+            adapter: async (adapterConfig: InternalAxiosRequestConfig) => {
+              const adapted = await adapter(adapterConfig);
+              wireResponse = adapted;
+              if (adapted.status === 429) {
+                // Pause the scope as soon as the headers arrive, before the body is read.
+                const { retryAfterMs } = classifyResponse(adapted.status, adapted.headers);
+                this.cooldowns.pause(
+                  scope,
+                  timing.now() + (retryAfterMs ?? this.retryConfig.rateLimitFallbackDelay),
+                );
+              }
+              return adapted;
+            },
+          }),
           // Turn off axios-retry if the caller attached it to their own client.
           'axios-retry': { retries: 0 },
         };
         response = (await this.axiosInstance.post(`${this.host}${this.path}`, body, config)) as
           AxiosResponse | undefined;
+        // A caller interceptor may replace the response (for example with `response.data`).
+        if (wireResponse && response !== wireResponse) {
+          response = wireResponse;
+        }
       } catch (err) {
-        const errorResponse = (err as ErrorWithTransport | undefined)?.response;
+        const errorResponse = wireResponse ?? (err as ErrorWithTransport | undefined)?.response;
         if (errorResponse && typeof errorResponse.status === 'number') {
           // A caller interceptor rejected a response; classify it all the same.
           response = errorResponse;
@@ -1722,6 +1822,7 @@ export class Analytics {
       return { decision, statusText, serverReason: extractServerReason(text) };
     } finally {
       clearTimeout(timer);
+      callerSignal?.removeEventListener?.('abort', abortForCaller);
     }
   }
 }

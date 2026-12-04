@@ -54,7 +54,8 @@ class BodyCollector {
   add(chunk: unknown): void {
     if (this.bytes >= this.maxBytes) return;
     const buffer = toBuffer(chunk);
-    const kept = buffer.subarray(0, this.maxBytes - this.bytes);
+    // Copy the kept prefix, so a large chunk's memory is not held.
+    const kept = Buffer.from(buffer.subarray(0, this.maxBytes - this.bytes));
     this.chunks.push(kept);
     this.bytes += kept.length;
   }
@@ -103,40 +104,46 @@ function readNodeStream(
   });
 }
 
-async function readWebStream(
-  stream: WebStream,
-  timeoutMs: number,
-  maxBytes: number,
-): Promise<string> {
+function readWebStream(stream: WebStream, timeoutMs: number, maxBytes: number): Promise<string> {
   const collector = new BodyCollector(maxBytes);
   let reader: WebReader;
   try {
     reader = stream.getReader();
   } catch {
-    return '';
+    // eslint-disable-next-line compat/compat
+    return Promise.resolve('');
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
   // eslint-disable-next-line compat/compat
-  const expired = new Promise<'expired'>((resolve) => {
-    timer = setTimeout(() => resolve('expired'), Math.max(0, timeoutMs));
-  });
-  try {
-    for (;;) {
-      // eslint-disable-next-line compat/compat
-      const next = await Promise.race([reader.read(), expired]);
-      if (next === 'expired') {
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve(collector.text());
+    };
+    // One deadline for the whole read: cancel the reader, which ends a pending read.
+    const timer = setTimeout(
+      () => {
         reader.cancel().catch(() => {});
-        break;
+        finish();
+      },
+      Math.max(0, timeoutMs),
+    );
+    const pump = async (): Promise<void> => {
+      try {
+        while (!finished) {
+          const next = await reader.read();
+          if (next.done) break;
+          collector.add(next.value);
+        }
+      } catch {
+        // A failed body read keeps the status classification.
       }
-      if (next.done) break;
-      collector.add(next.value);
-    }
-  } catch {
-    // A failed body read keeps the status classification.
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  return collector.text();
+      finish();
+    };
+    void pump();
+  });
 }
 
 /**

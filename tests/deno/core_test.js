@@ -246,7 +246,8 @@ Deno.test('connection failures reach callbacks without exposing the write key', 
     callbackResult((done) => client.flush(done)),
   ]);
 
-  assert.equal(results[1].error, undefined);
+  // flush() waited for the drain the first event started, so it reports that failure.
+  assert.equal(results[1].error, results[0].error);
   for (const { error } of results.slice(0, 1)) {
     assert.equal(error.code, 'ECONNREFUSED');
     const dump = `${Deno.inspect(error, { depth: Infinity })}${JSON.stringify(error)}`;
