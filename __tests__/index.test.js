@@ -626,8 +626,9 @@ test('flush - failures of unawaited flushes do not cause unhandled rejections', 
     });
     await setTimeout(20);
 
-    t.is(flushError, undefined);
+    // flush() waited for the drain the first event started, so it reports that failure.
     t.is(eventCallback.firstCall.firstArg.code, 'ECONNREFUSED');
+    t.is(flushError, eventCallback.firstCall.firstArg);
     t.deepEqual(unhandled.rejections, []);
   } finally {
     unhandled.stop();

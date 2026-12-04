@@ -322,6 +322,19 @@ export function sharedCooldownRegistry(): CooldownRegistry {
   return registry;
 }
 
+// Node runs a timer longer than this after 1 ms.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * A setTimeout delay Node honours: at most about 24.8 days. A longer wait sleeps in steps,
+ * and every caller rechecks its deadline or cooldown after waking.
+ *
+ * @internal
+ */
+export function timerDelay(ms: number): number {
+  return Math.min(MAX_TIMER_MS, Math.max(0, ms));
+}
+
 /** How a failed delivery ended. */
 export type DeliveryOutcome = 'terminal' | 'retry-exhausted' | 'retrying';
 
