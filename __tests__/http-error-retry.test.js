@@ -1599,15 +1599,15 @@ test('persistent queue: restart recovery keeps the attempt count and retry state
 // ---------------------------------------------------------------------------------------
 
 test('body reads handle strings, buffers, parsed bodies and web streams within the deadline', async (t) => {
-  const { readBoundedBody } = require('../dist/cjs/response-body.js');
-  t.is(await readBoundedBody('plain reason', 100, 5), 'plain');
-  t.is(await readBoundedBody(Buffer.from('buffer reason'), 100, 6), 'buffer');
-  t.is(await readBoundedBody(new TextEncoder().encode('bytes').buffer, 100, 64), 'bytes');
-  t.is(await readBoundedBody({ error: 'parsed' }, 100, 64), '{"error":"parsed"}');
-  t.is(await readBoundedBody(undefined, 100, 64), '');
+  const { readServerReason } = require('../dist/cjs/response-body.js');
+  t.is(await readServerReason('plain reason', 100, 5), 'plain');
+  t.is(await readServerReason(Buffer.from('buffer reason'), 100, 6), 'buffer');
+  t.is(await readServerReason(new TextEncoder().encode('bytes').buffer, 100, 64), 'bytes');
+  t.is(await readServerReason({ error: 'parsed' }, 100, 64), 'parsed');
+  t.is(await readServerReason(undefined, 100, 64), '');
 
   const complete = new Response('web stream reason').body;
-  t.is(await readBoundedBody(complete, 100, 3), 'web');
+  t.is(await readServerReason(complete, 100, 3), 'web');
 
   let cancelled = false;
   const stalled = new ReadableStream({
@@ -1619,7 +1619,7 @@ test('body reads handle strings, buffers, parsed bodies and web streams within t
     },
   });
   const started = performance.now();
-  t.is(await readBoundedBody(stalled, 50, 64), 'partial');
+  t.is(await readServerReason(stalled, 50, 64), 'partial');
   t.true(performance.now() - started < 1000);
   t.true(cancelled, 'a stalled web stream is cancelled at the deadline');
 
@@ -1628,8 +1628,70 @@ test('body reads handle strings, buffers, parsed bodies and web streams within t
       throw new Error('read failed');
     },
   });
-  t.is(await readBoundedBody(failing, 100, 64), '');
+  t.is(await readServerReason(failing, 100, 64), '');
 });
+
+for (const mode of ['stream', 'string', 'parsed']) {
+  test(`408 retains only the first 64 KiB of UTF-8 diagnostics from a ${mode} body`, async (t) => {
+    const limit = 64 * 1024;
+    // U+3000 is three UTF-8 bytes and trim() removes it.
+    const padding = '\u3000'.repeat(Math.floor(limit / 3) - 1);
+    const text = `${padding}éOK💡outside`;
+    t.is(Buffer.byteLength(`${padding}éOK`), limit);
+    let response = text;
+    const plane = await dataPlane(t, (req, res) => respond(res, 408, {}, response));
+    const adapter = () =>
+      Promise.resolve({
+        status: 408,
+        headers: {},
+        data:
+          mode === 'parsed'
+            ? {
+                error: { message: response },
+                toJSON() {
+                  throw new Error();
+                },
+              }
+            : response,
+      });
+    const client = makeClient(t, plane.url, {
+      retryCount: 0,
+      ...(mode === 'stream' ? {} : { axiosConfig: { adapter } }),
+    });
+    for (const [body, reason] of [
+      [text, 'éOK'],
+      [`${padding}éO💡outside`, 'éO'],
+      ['界'.repeat(2048), `${'界'.repeat(1024)}…`],
+    ]) {
+      response = body;
+      const event = trackEvent(client);
+      await flush(client);
+      const error = await event.final;
+      t.deepEqual(
+        [error.statusCode, error.failureReason, error.outcome, error.attempts, error.reason],
+        [408, 'server-408', 'retry-exhausted', 1, reason],
+      );
+    }
+  });
+}
+
+for (const mode of ['throw', 'reject']) {
+  test(`direct Axios post handles a ${mode} before returning headers`, async (t) => {
+    const failure = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    const post = () => {
+      if (mode === 'throw') throw failure;
+      return Promise.reject(failure);
+    };
+    const client = makeClient(t, 'http://127.0.0.1', { axiosInstance: { post }, retryCount: 0 });
+    const event = trackEvent(client);
+    await flush(client);
+    const error = await event.final;
+    t.deepEqual(
+      [error.failureReason, error.attempts, error.code],
+      ['client-network', 1, 'ECONNRESET'],
+    );
+  });
+}
 
 test('fetch-adapter clients get the same classification and bounded body reads', async (t) => {
   const plane = await dataPlane(t, (req, res, count) =>
