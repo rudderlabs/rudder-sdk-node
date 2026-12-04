@@ -381,11 +381,11 @@ export class Analytics {
   state?: AnalyticsState;
 
   /**
-   * Initialize a new `Analytics` with your RudderStack source's `writeKey` and an
-   * optional dictionary of `options`.
+   * Initialize a new `Analytics` with your RudderStack source's `writeKey` and
+   * `options` including your `dataPlaneUrl`.
    */
-  constructor(writeKey: string, options?: constructorOptions) {
-    const loadOptions: constructorOptions = options || {};
+  constructor(writeKey: string, options: constructorOptions) {
+    const loadOptions = (options ?? {}) as Partial<constructorOptions>;
     const {
       dataPlaneUrl,
       host,
@@ -407,6 +407,16 @@ export class Analytics {
     let { axiosInstance } = loadOptions;
 
     assert(writeKey, "You must pass your RudderStack project's write key.");
+    const rawDataPlaneUrl = dataPlaneUrl !== undefined ? dataPlaneUrl : host;
+    assert(
+      typeof rawDataPlaneUrl === 'string' && rawDataPlaneUrl.trim().length > 0,
+      'You must pass your RudderStack data plane URL via the dataPlaneUrl option.',
+    );
+    const normalizedHost = removeSlash(rawDataPlaneUrl.trim());
+    assert(
+      normalizedHost.length > 0 && !/^[a-z][a-z\d+.-]*:$/i.test(normalizedHost),
+      'You must pass your RudderStack data plane URL via the dataPlaneUrl option.',
+    );
     assert(
       beforeEnqueue == null || typeof beforeEnqueue === 'function',
       'beforeEnqueue must be a function.',
@@ -430,7 +440,7 @@ export class Analytics {
     // This is intentional to prevent serializing functions (RCE vulnerability).
     this.pCallbacksMap = new Map();
     this.writeKey = writeKey;
-    this.host = removeSlash(dataPlaneUrl || host || 'https://hosted.rudderlabs.com');
+    this.host = normalizedHost;
     this.path = removeSlash(path || '/v1/batch');
     if (axiosInstance == null) {
       axiosInstance = axios.create(axiosConfig);

@@ -96,7 +96,10 @@ test('cloneDeep handles cross-realm Dates, Date subclasses, custom Date toJSON, 
   t.is(JSON.stringify(clonedCrossRealmDate), '"2026-11-30T12:34:56.000Z"');
 
   // Verify Analytics.track() accepts and enqueues a cross-realm Date cleanly
-  const client = new Analytics('test-key', { enable: false });
+  const client = new Analytics('test-key', {
+    dataPlaneUrl: 'https://dataplane.test',
+    enable: false,
+  });
   t.notThrows(() => {
     client.track({ userId: 'u1', event: 'Cross Realm Date', timestamp: crossRealmDate });
   });
@@ -327,6 +330,7 @@ test('cloneDeep returns unhandled built-in tags as-is and preserves URL and Erro
   const sentBodies = [];
   const hookMessages = [];
   const client = new Analytics('test-key', {
+    dataPlaneUrl: 'https://dataplane.test',
     gzip: false,
     flushAt: 10,
     flushInterval: 60_000,
