@@ -1,5 +1,7 @@
-import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
-import type { IAxiosRetryConfig } from 'axios-retry';
+import type { AxiosInstance, AxiosRequestConfig } from 'axios';
+import type { DeliveryOutcome, RetryOptions } from './retry.js';
+
+export type { DeliveryOutcome, RetryOptions } from './retry.js';
 
 /** @internal */
 export type LogMethod = 'log' | 'debug' | 'info' | 'warn' | 'error';
@@ -21,10 +23,28 @@ export type AnalyticsState = 'idle' | 'running';
 /** @internal */
 export type TimerHandle = object | number;
 
+/**
+ * The error passed to event callbacks, `errorHandler` and the flush callback. A failed
+ * delivery passes a `DeliveryError`, which sets the delivery fields below; other failures,
+ * such as a persistent-queue (Redis) error, pass a plain `Error`.
+ */
 export type AnalyticsError = Error & {
+  /** Transport error code, for example `ECONNREFUSED`. */
   code?: string;
-  response?: AxiosResponse;
-  config?: AxiosRequestConfig;
+  /** HTTP status code of the last attempt. */
+  statusCode?: number;
+  /** HTTP status text of the last attempt. */
+  statusText?: string;
+  /** The server's reason from the response body. */
+  reason?: string;
+  /** The spec reason of the last attempt, for example `invalid-write-key` or `server-503`. */
+  failureReason?: string;
+  /** How the delivery ended, or `retrying` for a non-final notification. */
+  outcome?: DeliveryOutcome;
+  /** `false` while the SDK still retries the batch; `true` once delivery has ended. */
+  final?: boolean;
+  attempts?: number;
+  retryAfterMs?: number;
 };
 
 /**
@@ -177,10 +197,21 @@ interface ConstructorOptionsBase {
   maxInternalQueueSize?: number;
   logLevel?: LogLevel;
   path?: string;
+  /**
+   * Timeout of each HTTP attempt, in ms or as an `ms` string such as `'10s'`. Default 10000.
+   * Each attempt is also bounded by the batch's remaining retry budget.
+   */
   timeout?: number | string | false;
+  /**
+   * The longest flush() waits, in ms: one retry cycle of the current batch. Default 45000,
+   * bounds 100–59000. A batch still failing then keeps retrying in the background.
+   */
+  flushTimeout?: number;
   axiosConfig?: AxiosRequestConfig;
   axiosInstance?: AxiosInstance;
-  axiosRetryConfig?: IAxiosRetryConfig;
+  /** Retry settings of the SDK-owned retry loop. Values are clamped to SDK-owned bounds. */
+  retryConfig?: RetryOptions;
+  /** Shorthand for `retryConfig.maxRetries`; `retryConfig.maxRetries` wins when both are set. */
   retryCount?: number;
   errorHandler?: ErrorHandler;
   gzip?: boolean;
@@ -263,6 +294,13 @@ export interface PersistenceJobData {
   description: string;
   request: PersistenceRequestPayload;
   attempts: number;
+  /** Retry metadata, set after the first failed attempt. Times are epoch milliseconds. */
+  retry?: {
+    firstAttemptAt: number;
+    lastAttemptAt: number;
+    reason: string;
+    retryAt?: number;
+  };
 }
 
 /** @internal */

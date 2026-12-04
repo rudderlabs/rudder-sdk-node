@@ -3,6 +3,9 @@ import Analytics, {
   Analytics as NamedAnalytics,
   type BeforeEnqueueCallback,
   type BeforeEnqueueEvent,
+  DeliveryError,
+  type DeliveryOutcome,
+  type RetryOptions,
   type TrackParams,
 } from '../dist/esm/index.js';
 import type * as SdkModule from '../dist/esm/index.js';
@@ -90,12 +93,39 @@ new Analytics('write-key', { dataPlaneUrl, errorHandler: async (err) => err.mess
 
 new Analytics('write-key', {
   dataPlaneUrl,
-  axiosRetryConfig: {
-    onRetry: (_count, error) => {
-      const contentType = error.config?.headers.get('Content-Type');
-      void contentType;
-    },
+  timeout: '10s',
+  flushTimeout: 30_000,
+  retryCount: 2,
+  retryConfig: {
+    maxRetries: 3,
+    maxElapsedRetryTime: 300_000,
+    baseDelay: 100,
+    maxBackoffDelay: 30_000,
+    jitterRatio: 0.2,
+    rateLimitFallbackDelay: 30_000,
   },
+  errorHandler: (err) => {
+    const statusCode: number | undefined = err.statusCode;
+    const statusText: string | undefined = err.statusText;
+    const reason: string | undefined = err.reason;
+    const outcome: DeliveryOutcome | undefined = err.outcome;
+    void [statusCode, statusText, reason, outcome];
+  },
+});
+
+const retryOptions: RetryOptions = { maxRetries: 1 };
+new Analytics('write-key', { dataPlaneUrl, retryConfig: retryOptions });
+
+// @ts-expect-error axiosRetryConfig was replaced by retryConfig in v4.
+new Analytics('write-key', { dataPlaneUrl, axiosRetryConfig: { retries: 1 } });
+
+client.flush((error) => {
+  if (error instanceof DeliveryError) {
+    const attempts: number = error.attempts;
+    const failureReason: string = error.failureReason;
+    const final: boolean = error.final;
+    void [attempts, failureReason, final];
+  }
 });
 
 new Analytics('write-key', {
