@@ -159,6 +159,10 @@ test('require a dataPlaneUrl', (t) => {
     ['key', { dataPlaneUrl: '///' }],
     ['key', { dataPlaneUrl: null }],
     ['key', { dataPlaneUrl: '', host: 'https://dataplane.test' }],
+    ['key', { dataPlaneUrl: null, host: 'https://dataplane.test' }],
+    ['key', { enable: false }],
+    ['key', { dataPlaneUrl: 'https://' }],
+    ['key', { host: ' http:/// ' }],
     ['key', { host: '' }],
     ['key', { host: '   ' }],
   ]) {
@@ -187,6 +191,15 @@ test('remove trailing slashes from `host`', (t) => {
 
   t.is(client.host, 'https://google.com');
 });
+
+for (const option of ['dataPlaneUrl', 'host']) {
+  test(`send to the batch endpoint with whitespace around ${option}`, async (t) => {
+    const client = await createClient({ [option]: `  http://localhost:${port}/ \n` });
+    client.track({ userId: 'url-test', event: 'padded-url' });
+    await t.notThrowsAsync(client.flush());
+    t.is(client.host, `http://localhost:${port}`);
+  });
+}
 
 test('overwrite defaults with options', (t) => {
   const client = new Analytics('key', {

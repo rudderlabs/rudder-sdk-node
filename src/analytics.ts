@@ -414,7 +414,7 @@ export class Analytics {
     );
     const normalizedHost = removeSlash(rawDataPlaneUrl.trim());
     assert(
-      normalizedHost.length > 0,
+      normalizedHost.length > 0 && !/^[a-z][a-z\d+.-]*:$/i.test(normalizedHost),
       'You must pass your RudderStack data plane URL via the dataPlaneUrl option.',
     );
     assert(
