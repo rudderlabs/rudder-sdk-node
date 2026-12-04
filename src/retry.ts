@@ -132,16 +132,18 @@ export const TERMINAL_STATUS_REASONS: Readonly<Record<number, string>> = Object.
 export function parseRetryAfter(value: unknown): number | undefined {
   const raw = Array.isArray(value) ? value[0] : value;
   if (typeof raw === 'number') {
-    return Number.isSafeInteger(raw) && raw >= 0 ? raw * 1000 : undefined;
+    return Number.isInteger(raw) && raw >= 0
+      ? Math.min(Number.MAX_SAFE_INTEGER, raw * 1000)
+      : undefined;
   }
   if (typeof raw !== 'string') {
     return undefined;
   }
   const trimmed = raw.trim();
-  if (!/^\d{1,9}$/.test(trimmed)) {
+  if (!/^\d+$/.test(trimmed)) {
     return undefined;
   }
-  return Number(trimmed) * 1000;
+  return Math.min(Number.MAX_SAFE_INTEGER, Number(trimmed) * 1000);
 }
 
 /** Read one header from Axios headers, a plain object, or a fetch Headers object. @internal */

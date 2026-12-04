@@ -308,6 +308,12 @@ export interface PersistenceJobData {
     lastAttemptAt: number;
     reason: string;
     retryAt?: number;
+    /** Includes request setup failures before transport dispatch. */
+    failedRuns?: number;
+    failure?: Pick<
+      AnalyticsError,
+      'statusCode' | 'statusText' | 'reason' | 'retryAfterMs' | 'code'
+    >;
   };
 }
 
