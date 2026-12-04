@@ -1163,6 +1163,177 @@ test('errorHandler runs with the client as this, for non-final and final failure
   t.true(receivers.every(({ self }) => self === client));
 });
 
+test('a caller interceptor that returns response.data cannot turn a 401 into a success', async (t) => {
+  const axios = require('axios');
+  const plane = await dataPlane(t, (req, res) =>
+    respond(res, 401, { 'Content-Type': 'application/json' }, '{"error":"Invalid write key"}'),
+  );
+  const instance = axios.create();
+  instance.interceptors.response.use((response) => response.data);
+  const client = makeClient(t, plane.url, { axiosInstance: instance });
+  const event = trackEvent(client);
+  await flush(client);
+  const error = await event.final;
+  t.is(error.outcome, 'terminal');
+  t.is(error.statusCode, 401);
+  t.is(error.reason, 'Invalid write key');
+  t.is(plane.requests.length, 1);
+});
+
+test('flush(callback) after the first track() reports the failure of the drain it waited for', async (t) => {
+  const plane = await dataPlane(t, (req, res) => respond(res, 401));
+  const client = makeClient(t, plane.url);
+  // As in production: the first event starts a drain, and flush() waits behind it.
+  client.flushed = false;
+  const event = trackEvent(client);
+  const flushed = await flush(client);
+  const error = await event.final;
+  t.is(error.statusCode, 401);
+  t.is(flushed.error, error);
+  t.is(plane.requests.length, 1);
+});
+
+test('a non-final callback cannot change the payload of the next attempt', async (t) => {
+  let healthy = false;
+  const plane = await dataPlane(t, (req, res) => respond(res, healthy ? 200 : 503));
+  const client = makeClient(t, plane.url, {
+    flushTimeout: 100,
+    retryConfig: { baseDelay: 100, maxBackoffDelay: 100, maxRetries: 10 },
+  });
+  const results = [];
+  client.track({ userId: 'u', event: 'E', messageId: 'original' }, (error, data) => {
+    results.push(error);
+    if (error && error.final === false) {
+      data.batch[0].messageId = 'changed-in-callback';
+      healthy = true;
+    }
+  });
+  await flush(client);
+  await delay(400);
+  t.deepEqual(
+    results.map((error) => error && error.final),
+    [false, undefined],
+  );
+  t.true(plane.requests.length >= 2);
+  t.true(plane.requests.every((request) => request.body.batch[0].messageId === 'original'));
+});
+
+test('a caller abort signal from axiosConfig cancels the request', async (t) => {
+  const plane = await dataPlane(t, (req, res) => respond(res, 200));
+  const aborted = makeClient(t, plane.url, { axiosConfig: { signal: AbortSignal.abort() } });
+  const event = trackEvent(aborted);
+  await flush(aborted);
+  const error = await event.final;
+  t.is(error.outcome, 'terminal');
+  t.is(error.failureReason, 'caller-cancelled');
+  t.is(plane.requests.length, 0);
+
+  // An abort while the request is in flight is a caller cancellation too, not a retry.
+  const stalled = await dataPlane(t, () => {});
+  const controller = new AbortController();
+  const client = makeClient(t, stalled.url, {
+    timeout: 5000,
+    axiosConfig: { signal: controller.signal },
+  });
+  const inFlight = trackEvent(client);
+  void flush(client);
+  await delay(100);
+  controller.abort();
+  const cancelled = await inFlight.final;
+  t.is(cancelled.failureReason, 'caller-cancelled');
+  t.is(cancelled.attempts, 1);
+  t.is(stalled.requests.length, 1);
+});
+
+test('a 429 pauses its scope when the headers arrive, before the body is read', async (t) => {
+  const writeKey = nextWriteKey();
+  const plane = await dataPlane(t, (req, res, count) => {
+    if (count === 1) {
+      res.writeHead(429, { 'Retry-After': '1' });
+      res.write('slow');
+      return;
+    }
+    respond(res, 200);
+  });
+  const first = makeClient(t, plane.url, { writeKey, timeout: 3000, retryCount: 0 });
+  trackEvent(first);
+  void flush(first);
+  await delay(150);
+  const second = makeClient(t, plane.url, { writeKey });
+  const event = trackEvent(second);
+  void flush(second);
+  t.is(await event.final, undefined);
+  t.true(plane.requests[1].at - plane.requests[0].at >= 950, 'the second client waited');
+});
+
+test('an early transport timeout retries while budget and attempts remain', async (t) => {
+  let calls = 0;
+  const client = makeClient(t, 'http://127.0.0.1:1', {
+    timeout: 10_000,
+    retryConfig: { maxElapsedRetryTime: 5000, maxRetries: 3 },
+    axiosConfig: {
+      adapter: async (config) => {
+        calls += 1;
+        if (calls === 1) {
+          throw Object.assign(new Error('socket timed out'), {
+            code: 'ETIMEDOUT',
+            isAxiosError: true,
+            config,
+          });
+        }
+        return { status: 200, statusText: 'OK', headers: {}, data: '', config };
+      },
+    },
+  });
+  const event = trackEvent(client);
+  await flush(client);
+  t.is(await event.final, undefined);
+  t.is(calls, 2);
+});
+
+test('long waits use timer delays that Node supports', (t) => {
+  const { timerDelay } = internals();
+  t.is(timerDelay(2_592_000_000), 2 ** 31 - 1);
+  t.is(timerDelay(1500), 1500);
+  t.is(timerDelay(-5), 0);
+});
+
+test('flush(callback) reports a persistent-queue add failure and keeps the events', async (t) => {
+  const errorHandler = Sinon.spy();
+  const client = makeClient(t, 'http://127.0.0.1:1', { errorHandler });
+  const failure = new Error('Redis unavailable');
+  client.pQueue = { add: () => Promise.reject(failure) };
+  client.pQueueInitialized = true;
+  trackEvent(client);
+  const flushed = await flush(client);
+  t.is(flushed.error, failure);
+  t.true(errorHandler.calledOnceWithExactly(failure));
+  t.is(client.queue.length, 1);
+});
+
+test('throwing flush callbacks on an empty or disabled client do not escape', async (t) => {
+  const uncaught = [];
+  const onUncaught = (error) => uncaught.push(error);
+  process.on('uncaughtException', onUncaught);
+  t.teardown(() => process.removeListener('uncaughtException', onUncaught));
+  const empty = makeClient(t, 'http://127.0.0.1:1');
+  const disabled = makeClient(t, 'http://127.0.0.1:1', { enable: false });
+  let calls = 0;
+  for (const client of [empty, disabled]) {
+    client.flush(() => {
+      calls += 1;
+      throw new Error('flush callback throws');
+    });
+    client.flush(async () => {
+      calls += 1;
+      throw new Error('flush callback rejects');
+    });
+  }
+  await delay(20);
+  t.is(calls, 4);
+  t.deepEqual(uncaught, []);
+});
+
 test('failed deliveries never exit the process or change its exit code', async (t) => {
   const exit = Sinon.stub(process, 'exit');
   t.teardown(() => exit.restore());
@@ -1311,29 +1482,107 @@ test('persistent queue: terminal and exhausted jobs fail into the failed set wit
   t.is(added.length, 0);
 });
 
-// Serial: the fake timers below are global and would stall concurrent tests.
-test.serial(
-  'persistent queue: a 429 pauses the scope, and a cooldown wait re-adds the job without an attempt',
-  async (t) => {
-    const writeKey = nextWriteKey();
-    const plane = await dataPlane(t, (req, res) => respond(res, 429, { 'Retry-After': '60' }));
-    const { client, added, run } = persistentClient(t, plane.url, { writeKey });
-    await run(jobData(writeKey));
-    t.is(added.length, 1);
-    t.true(client.cooldowns.remaining(client.cooldownScope, performance.now()) > 55_000);
+test('persistent queue: a 429 pauses the scope, and a long cooldown re-adds the job once, delayed, without an attempt', async (t) => {
+  const writeKey = nextWriteKey();
+  const plane = await dataPlane(t, (req, res) => respond(res, 429, { 'Retry-After': '60' }));
+  const { client, added, run } = persistentClient(t, plane.url, { writeKey });
+  await run(jobData(writeKey));
+  t.is(added.length, 1);
+  t.true(client.cooldowns.remaining(client.cooldownScope, performance.now()) > 55_000);
 
-    const clock = Sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    t.teardown(() => clock.restore());
-    const deferred = run(added[0].data);
-    await clock.tickAsync(25_000);
-    const { error, result } = await deferred;
-    t.is(error, null);
-    t.regex(result, /deferred/);
-    t.is(added.length, 2);
-    t.is(added[1].data.attempts, 1, 'waiting counted no attempt');
-    t.is(plane.requests.length, 1, 'no request during the cooldown');
-  },
-);
+  const { error, result } = await run(added[0].data);
+  t.is(error, null);
+  t.regex(result, /deferred/);
+  t.is(added.length, 2, 'one copy for the whole wait');
+  t.true(added[1].opts.delay > 55_000 && added[1].opts.delay <= 60_000);
+  t.true(added[1].opts.lifo);
+  t.is(added[1].data.attempts, 1, 'waiting counted no attempt');
+  t.is(plane.requests.length, 1, 'no request during the cooldown');
+});
+
+test('persistent queue: a job older than jobOpts.maxAge fails as expired, and waits never pass it', async (t) => {
+  const writeKey = nextWriteKey();
+  const plane = await dataPlane(t, (req, res) => respond(res, 200));
+  const { client, run } = persistentClient(t, plane.url, { writeKey });
+  const callback = Sinon.spy();
+  client.pCallbacksMap.set('job-1', [callback]);
+  const old = jobData(writeKey, {
+    attempts: 2,
+    enqueuedAt: Date.now() - 25 * 60 * 60 * 1000,
+    retry: { firstAttemptAt: 1, lastAttemptAt: 2, reason: 'server-429', retryAt: 3 },
+  });
+  const { error } = await run(old);
+  t.is(error.outcome, 'retry-exhausted');
+  t.true(error.final);
+  t.is(error.failureReason, 'server-429');
+  t.is(error.attempts, 2);
+  await nextTurn();
+  t.is(callback.firstCall.args[0], error);
+  t.is(plane.requests.length, 0);
+
+  // A cooldown longer than the job's remaining life defers it only until it expires.
+  const limited = persistentClient(t, plane.url, { writeKey, jobOpts: { maxAge: 40_000 } });
+  limited.client.cooldowns.pause(limited.client.cooldownScope, performance.now() + 600_000);
+  const fresh = jobData(writeKey, { enqueuedAt: Date.now() });
+  await limited.run(fresh);
+  t.is(limited.added.length, 1);
+  t.true(limited.added[0].opts.delay <= 40_000);
+  t.is(limited.added[0].data.enqueuedAt, fresh.enqueuedAt, 'the age survives a re-add');
+});
+
+test('persistent queue: a 429 pauses the write key of the job, even on its last attempt', async (t) => {
+  const plane = await dataPlane(t, (req, res) => respond(res, 429, { 'Retry-After': '30' }));
+  const workerKey = nextWriteKey();
+  const jobKey = nextWriteKey();
+  const { client, run } = persistentClient(t, plane.url, {
+    writeKey: workerKey,
+    jobOpts: { maxAttempts: 2 },
+  });
+  const { error } = await run(jobData(jobKey, { attempts: 1 }));
+  t.is(error.outcome, 'retry-exhausted');
+  t.is(error.statusCode, 429);
+  const jobScope = `${client.host}\u0000${jobKey}`;
+  t.true(client.cooldowns.remaining(jobScope, performance.now()) > 25_000);
+  t.is(client.cooldowns.remaining(client.cooldownScope, performance.now()), 0);
+});
+
+test('persistent queue: restart recovery keeps the attempt count and retry state of the active job', async (t) => {
+  const { registerBullLoader } = require('../dist/cjs/load-bull.js');
+  const writeKey = nextWriteKey();
+  const client = makeClient(t, 'http://127.0.0.1:1', { writeKey });
+  const stored = jobData(writeKey, {
+    attempts: 2,
+    enqueuedAt: Date.now() - 1000,
+    retry: { firstAttemptAt: 10, lastAttemptAt: 20, reason: 'server-503', retryAt: 30 },
+  });
+  const added = [];
+  class FakeQueue {
+    isReady() {
+      return Promise.resolve();
+    }
+    getActive() {
+      return Promise.resolve([
+        { data: client._getDataForPersistenceQueue(stored), remove: () => Promise.resolve() },
+      ]);
+    }
+    add(payload, opts) {
+      added.push({ data: JSON.parse(payload.eventData), opts });
+      return Promise.resolve();
+    }
+    on() {}
+    process() {}
+  }
+  registerBullLoader(() => FakeQueue);
+  t.teardown(() => registerBullLoader(() => require('bull')));
+  const error = await new Promise((resolve) => {
+    client.createPersistenceQueue({ redisOpts: {} }, resolve);
+  });
+  t.is(error, undefined);
+  t.is(added.length, 1);
+  t.is(added[0].data.attempts, 2);
+  t.deepEqual(added[0].data.retry, stored.retry);
+  t.is(added[0].data.enqueuedAt, stored.enqueuedAt);
+});
 
 // ---------------------------------------------------------------------------------------
 // Bounded body reads for other client adapters

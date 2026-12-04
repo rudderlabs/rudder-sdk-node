@@ -252,7 +252,13 @@ export interface PersistenceQueueRedisOptions {
 }
 
 export interface PersistenceQueueJobOptions {
+  /** HTTP attempts per job before it fails. Default 10. */
   maxAttempts?: number;
+  /**
+   * Milliseconds a job is kept, from when it is added, before it fails as expired. Waiting
+   * for a 429 pause does not count an attempt, so this bounds a job's life. Default 24 h.
+   */
+  maxAge?: number;
 }
 
 export interface PersistenceQueueOptions {
@@ -294,6 +300,8 @@ export interface PersistenceJobData {
   description: string;
   request: PersistenceRequestPayload;
   attempts: number;
+  /** When the job was first added, in epoch milliseconds. Absent on jobs from before v4. */
+  enqueuedAt?: number;
   /** Retry metadata, set after the first failed attempt. Times are epoch milliseconds. */
   retry?: {
     firstAttemptAt: number;
@@ -318,7 +326,7 @@ export interface BullQueue {
   getActive(): Promise<BullJob[]>;
   add(
     data: SerializedPersistenceJobPayload,
-    options?: { lifo?: boolean },
+    options?: { lifo?: boolean; delay?: number },
   ): Promise<BullJob | unknown>;
   on(event: 'failed', listener: (job: BullJob, error: Error) => void): unknown;
   on(event: 'completed', listener: (job: BullJob, result?: unknown) => void): unknown;

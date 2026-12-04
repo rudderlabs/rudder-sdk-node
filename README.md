@@ -103,20 +103,30 @@ v4.0.0 preserves the existing analytics API, wire payloads, and both `import Ana
   - Retry attempts send the `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason` headers. The first attempt sends none.
   - A batch stops retrying after `retryConfig.maxRetries` retries or `retryConfig.maxElapsedRetryTime` (5 minutes) from its first attempt, whichever comes first.
   - If you pass your own `axiosInstance` with `axios-retry` attached, the SDK turns `axios-retry` off for its requests, so retries are not doubled. The SDK also accepts every status in its requests (`validateStatus`) and reads the response as a stream.
+  - The SDK classifies the response that the Axios adapter returns. A response interceptor that replaces the response (for example with `response.data`) does not change the outcome.
+  - An abort `signal` in `axiosConfig` or on your `axiosInstance` still cancels the SDK's requests. A cancelled batch fails with `failureReason: 'caller-cancelled'` and is not retried.
 - **Default request timeout**: each HTTP attempt now times out after 10 seconds by default. `timeout: false` and `timeout: 0` no longer turn the timeout off; they select the default. Each attempt is also bounded by the time left in the batch's retry budget.
 - **`flush()` returns within one retry cycle**: `flush()` waits at most `flushTimeout` (45 seconds by default, always under a minute). A batch that is still failing then keeps retrying in the background within its budget. `flush()` still never rejects.
 - **Failure details in callbacks**: event callbacks, `errorHandler`, and the `flush()` callback receive a `DeliveryError` instead of an Axios error. Read `error.statusCode` instead of `error.response.status`.
   - `DeliveryError` has `statusCode`, `statusText`, `reason` (the server's reason from the response body), `failureReason` (for example `invalid-write-key` or `server-503`), `outcome`, `final`, `attempts`, `retryAfterMs`, and `code` (for example `ECONNREFUSED`).
   - A transport failure keeps the credential-redacted Axios error as `error.cause`.
   - The `AnalyticsError` type no longer has `response` or `config`.
-- **The `flush()` callback receives failures**: `flush(callback)` passes the newest failed batch's error as the first argument. If `flush()` stops waiting while a batch is still retrying, the error has `outcome: 'retrying'` and `final: false`. Before v4, the callback never got an error. A `util.promisify(client.flush)` wrapper now rejects in these cases.
-- **One final outcome per event, after at most one non-final failure per `flush()`**: an event callback and `errorHandler` get exactly one final outcome: success (no error), or a `DeliveryError` with `final: true` when the batch is rejected or out of retries. They do not run for each failed attempt. If `flush()` stops waiting while a batch has a failed attempt, they first get that newest failure with `outcome: 'retrying'` and `final: false`. The batch keeps retrying in the background. An event callback can therefore run twice:
+- **The `flush()` callback receives failures**: `flush(callback)` passes the newest failed batch's error as the first argument. This includes a batch that an earlier flush (for example, the first `track()`) started while `flush()` waited. If `flush()` stops waiting while a batch is still retrying, the error has `outcome: 'retrying'` and `final: false`. With the persistent queue, it passes the error of a failed Redis add; the events stay in memory for the next flush. Before v4, the callback never got an error. A `util.promisify(client.flush)` wrapper now rejects in these cases.
+- **One final outcome per event, after at most one non-final failure per `flush()`**: callbacks do not run for each failed attempt.
+  - An event callback gets exactly one final outcome: success (no error), or a `DeliveryError` with `final: true` when the batch is rejected or out of retries.
+  - `errorHandler` gets only failures. It gets one final failure for each batch that is not delivered, and nothing when a batch is delivered.
+  - If `flush()` stops waiting while a batch has a failed attempt, both first get that newest failure with `outcome: 'retrying'` and `final: false`. The batch keeps retrying in the background. Use the event callback to learn whether a background retry delivered the batch.
+  - The callback data of a non-final failure is a copy. Changing it does not change the retried payload.
+  - With the persistent queue, the event callbacks get the outcome of the Redis job, and `errorHandler` gets only a failed Redis add. See [Retries with the persistent queue](#retries-with-the-persistent-queue).
+
+  An event callback can therefore run twice:
   - success only, or a final failure only;
   - a non-final failure, then success: a background retry delivered the batch;
   - a non-final failure, then a final failure: the background retries also failed.
   - A later `flush()` that stops waiting reports a non-final failure again only if a newer attempt failed. A batch with no failed attempt yet gets no non-final failure.
   - Do not resend events from a callback unless `error.final` is `true`. Otherwise the data plane can receive them twice.
-  - A callback that throws is logged. It does not affect delivery, the process, or the other callbacks of the batch.
+  - A callback that throws or rejects is logged. It does not affect delivery, the process, or the other callbacks of the batch. This includes the `flush()` callback of an empty or disabled client.
+
 - **Persistent queue retries**: see [Retries with the persistent queue](#retries-with-the-persistent-queue).
 
 ### Key improvements in v4
@@ -289,9 +299,11 @@ Read the detailed [documentation](https://www.rudderstack.com/docs/stream-source
 The Redis-backed queue uses the durable-queue profile of the shared retry policy. Retry state is stored in each job, so it survives a restart of the process.
 
 - Each job run makes at most one HTTP attempt. A retryable failure adds the job back to the front of the queue with its attempt count, retry reason, first and last attempt times, and the earliest time of the next attempt.
-- The delay before the next attempt is `min(30 s, 2^attempts s)` with positive jitter, raised to `Retry-After` and to the `429` fallback delay. A waiting job does not hold Bull's lock: a wait longer than 25 seconds adds the job back unchanged, without an attempt.
-- Terminal responses and jobs that reach `jobOpts.maxAttempts` (default 10) fail into Bull's failed set with a `DeliveryError`. No event is dropped silently.
-- The `429` pause is kept in the memory of each process. It is not stored in Redis and is not shared between processes (`isMultiProcessor`).
+- The delay before the next attempt is `min(30 s, 2^attempts s)` with positive jitter, raised to `Retry-After` and to the `429` fallback delay. A waiting job does not hold Bull's lock: a wait longer than 25 seconds adds the job back once, as a Bull delayed job, without an attempt.
+- A job is kept for `jobOpts.maxAge` milliseconds (default 24 hours) from when it was first added. Waiting for a `429` pause does not count an attempt, but the job's age keeps counting. An older job fails with `outcome: 'retry-exhausted'`. Jobs stored by v3 count their age from their first run in v4.
+- Terminal responses, expired jobs, and jobs that reach `jobOpts.maxAttempts` (default 10) fail into Bull's failed set with a `DeliveryError`. The event callbacks of the job get the same error. No event is dropped silently. `errorHandler` is not called for job failures; listen to Bull's `failed` event or the event callbacks.
+- A `429` pauses the data plane URL and the write key that the job is sent with, also when the job has no attempt left. The pause is kept in the memory of each process. It is not stored in Redis and is not shared between processes (`isMultiProcessor`).
+- When the queue starts, the active job of a previous process is added back with its attempt count and retry state.
 - Retry attempts send the retry headers, computed from the stored retry state.
 
 ### Event flow
