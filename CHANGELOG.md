@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [Conventional Commits](https://www.conventionalcommits.org) for commit guidelines.
 
+## [3.1.3](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.2...v3.1.3) (2026-12-07)
+
+
+### Miscellaneous
+
+* **deps:** bump minimatch from 11.0.9 to 11.0.10 ([#543](https://github.com/rudderlabs/rudder-sdk-node/issues/543)) ([d6d8d67](https://github.com/rudderlabs/rudder-sdk-node/commit/d6d8d6737cf1b4a91df770e21e023e67a1a10964))
+
 ## [3.1.2](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.1...v3.1.2) (2026-12-03)
 
 
