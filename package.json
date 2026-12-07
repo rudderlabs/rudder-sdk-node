@@ -122,7 +122,7 @@
     },
     "test-exclude": {
       "glob": "^14.0.6",
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     },
     "estimo": {
       "nanoid": "5.1.16"
@@ -134,7 +134,7 @@
       "uuid": "11.1.1"
     },
     "ignore-walk": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     },
     "tar": "8.0.2"
   },
