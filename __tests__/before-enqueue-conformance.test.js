@@ -93,7 +93,10 @@ for (const [id, hookFunction, settings] of cases) {
   const scenario = { id, hook: hookFunction, ...settings };
   test(`conformance: ${scenario.id}`, async (t) => {
     if (scenario.config) {
-      t.throws(() => new Analytics('key', scenario.config), { name: 'AssertionError' });
+      t.throws(
+        () => new Analytics('key', { dataPlaneUrl: 'https://dataplane.test', ...scenario.config }),
+        { name: 'AssertionError' },
+      );
       return;
     }
     const clock = useFakeTimers({ now: Date.parse('2026-10-23T10:00:00Z'), toFake: ['Date'] });

@@ -240,11 +240,13 @@ const namespacedHook: Analytics.BeforeEnqueueCallback = (event: Analytics.Before
   event;
 
 const client = new Analytics('ts-esm-key', {
+  dataPlaneUrl: 'https://dataplane.test',
   enable: false,
   beforeEnqueue: hook,
   beforeEnqueueOnError: 'drop',
 });
 const named = new NamedAnalytics('ts-esm-key', {
+  dataPlaneUrl: 'https://dataplane.test',
   enable: false,
   beforeEnqueue: namespacedHook,
 });
@@ -261,6 +263,7 @@ if (client.writeKey !== 'ts-esm-key') {
 
 const hook: Analytics.BeforeEnqueueCallback = (event: Analytics.BeforeEnqueueEvent) => event;
 const client = new Analytics('ts-cjs-interop-key', {
+  dataPlaneUrl: 'https://dataplane.test',
   enable: false,
   beforeEnqueue: hook,
   beforeEnqueueOnError: 'send',
@@ -275,6 +278,7 @@ if (client.writeKey !== 'ts-cjs-interop-key') {
 
 const hook: Analytics.BeforeEnqueueCallback = (event: Analytics.BeforeEnqueueEvent) => event;
 const client = new Analytics('ts-cjs-require-key', {
+  dataPlaneUrl: 'https://dataplane.test',
   enable: false,
   beforeEnqueue: hook,
 });
