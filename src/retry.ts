@@ -281,7 +281,11 @@ export function buildRetryHeaders(
 export class CooldownRegistry {
   private readonly until = new Map<string, number>();
 
-  pause(scope: string, untilMs: number): void {
+  pause(scope: string, untilMs: number, nowMs: number): void {
+    // Drop expired cooldowns, so scopes of clients that no longer send do not stay forever.
+    for (const [key, until] of this.until) {
+      if (nowMs >= until) this.until.delete(key);
+    }
     const current = this.until.get(scope);
     if (current === undefined || untilMs > current) {
       this.until.set(scope, untilMs);
