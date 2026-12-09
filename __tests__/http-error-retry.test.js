@@ -1614,6 +1614,12 @@ test('body reads handle strings, buffers, parsed bodies and web streams within t
   t.is(await readServerReason(Buffer.from('buffer reason'), 100, 6), 'buffer');
   t.is(await readServerReason(new TextEncoder().encode('bytes').buffer, 100, 64), 'bytes');
   t.is(await readServerReason({ error: 'parsed' }, 100, 64), 'parsed');
+  t.is(await readServerReason({ error: { code: 'X' } }, 100, 64), '{"code":"X"}');
+  t.is(await readServerReason({ error: 123 }, 100, 64), '{"error":123}');
+  t.is(await readServerReason({ detail: 'other' }, 100, 64), '{"detail":"other"}');
+  const circular = {};
+  circular.self = circular;
+  t.is(await readServerReason(circular, 100, 64), '');
   t.is(await readServerReason(undefined, 100, 64), '');
 
   const complete = new Response('web stream reason').body;

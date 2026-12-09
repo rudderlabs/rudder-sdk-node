@@ -191,6 +191,15 @@ function extractServerReason(body: string): string {
   return truncateReason(text);
 }
 
+function serializeForReason(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    // A circular or otherwise unserializable body has no usable reason.
+    return '';
+  }
+}
+
 function truncateReason(reason: string): string {
   const value = reason.trim();
   return value.length > MAX_REASON_LENGTH ? `${value.slice(0, MAX_REASON_LENGTH)}…` : value;
@@ -216,9 +225,14 @@ export async function readServerReason(
       typeof data === 'object' &&
       !(data instanceof Uint8Array || data instanceof ArrayBuffer)
     ) {
-      // A caller's adapter may already have parsed JSON. Read only the diagnostic field.
+      // A caller's adapter may already have parsed JSON. Apply the same rules as a raw body:
+      // a string field, else the serialized object field, else the serialized body.
       const field = diagnosticField(data as Record<string, unknown>);
-      return truncateReason(decodePrefix(bytePrefix(field, maxBytes)));
+      const reason =
+        typeof field === 'string'
+          ? field
+          : serializeForReason(field && typeof field === 'object' ? field : data);
+      return truncateReason(decodePrefix(bytePrefix(reason, maxBytes)));
     } else text = decodePrefix(bytePrefix(data, maxBytes));
     return extractServerReason(text);
   } catch {
