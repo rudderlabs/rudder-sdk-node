@@ -159,7 +159,6 @@ test('require a dataPlaneUrl', (t) => {
     ['key', { dataPlaneUrl: '///' }],
     ['key', { dataPlaneUrl: null }],
     ['key', { dataPlaneUrl: '', host: 'https://dataplane.test' }],
-    ['key', { dataPlaneUrl: null, host: 'https://dataplane.test' }],
     ['key', { enable: false }],
     ['key', { dataPlaneUrl: 'https://' }],
     ['key', { host: ' http:/// ' }],
@@ -168,6 +167,13 @@ test('require a dataPlaneUrl', (t) => {
   ]) {
     const error = t.throws(() => new Analytics(...args), { instanceOf: AssertionError });
     t.is(error.message, expectedMessage);
+  }
+});
+
+test('fall back to host when dataPlaneUrl is null or undefined', (t) => {
+  for (const dataPlaneUrl of [null, undefined]) {
+    const client = new Analytics('key', { dataPlaneUrl, host: 'https://dataplane.test' });
+    t.is(client.host, 'https://dataplane.test');
   }
 });
 

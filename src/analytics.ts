@@ -407,7 +407,7 @@ export class Analytics {
     let { axiosInstance } = loadOptions;
 
     assert(writeKey, "You must pass your RudderStack project's write key.");
-    const rawDataPlaneUrl = dataPlaneUrl !== undefined ? dataPlaneUrl : host;
+    const rawDataPlaneUrl = dataPlaneUrl ?? host;
     assert(
       typeof rawDataPlaneUrl === 'string' && rawDataPlaneUrl.trim().length > 0,
       'You must pass your RudderStack data plane URL via the dataPlaneUrl option.',
