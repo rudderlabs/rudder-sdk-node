@@ -90,7 +90,10 @@ async function main() {
     'function',
     'CommonJS entry point does not export the SDK constructor',
   );
-  const cjsClient = new cjsSdk('test-write-key', { enable: false });
+  const cjsClient = new cjsSdk('test-write-key', {
+    dataPlaneUrl: 'https://dataplane.test',
+    enable: false,
+  });
   assert.strictEqual(cjsClient.writeKey, 'test-write-key');
 
   const esmMod = await import(pathToFileURL(esmEntry).href);
@@ -104,7 +107,10 @@ async function main() {
     esmMod.default,
     'ESM named Analytics export must match default export',
   );
-  const esmClient = new esmMod.default('test-write-key', { enable: false });
+  const esmClient = new esmMod.default('test-write-key', {
+    dataPlaneUrl: 'https://dataplane.test',
+    enable: false,
+  });
   assert.strictEqual(esmClient.writeKey, 'test-write-key');
 
   console.log('Packaged SDK entry points (CJS and ESM) are valid.');

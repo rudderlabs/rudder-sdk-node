@@ -146,6 +146,37 @@ test('require a write key', (t) => {
   t.is(error.message, "You must pass your RudderStack project's write key.");
 });
 
+test('require a dataPlaneUrl', (t) => {
+  const expectedMessage =
+    'You must pass your RudderStack data plane URL via the dataPlaneUrl option.';
+
+  for (const args of [
+    ['key'],
+    ['key', undefined],
+    ['key', {}],
+    ['key', { dataPlaneUrl: '' }],
+    ['key', { dataPlaneUrl: '   ' }],
+    ['key', { dataPlaneUrl: '///' }],
+    ['key', { dataPlaneUrl: null }],
+    ['key', { dataPlaneUrl: '', host: 'https://dataplane.test' }],
+    ['key', { enable: false }],
+    ['key', { dataPlaneUrl: 'https://' }],
+    ['key', { host: ' http:/// ' }],
+    ['key', { host: '' }],
+    ['key', { host: '   ' }],
+  ]) {
+    const error = t.throws(() => new Analytics(...args), { instanceOf: AssertionError });
+    t.is(error.message, expectedMessage);
+  }
+});
+
+test('fall back to host when dataPlaneUrl is null or undefined', (t) => {
+  for (const dataPlaneUrl of [null, undefined]) {
+    const client = new Analytics('key', { dataPlaneUrl, host: 'https://dataplane.test' });
+    t.is(client.host, 'https://dataplane.test');
+  }
+});
+
 test('create a queue', async (t) => {
   const client = await createClient();
 
@@ -153,10 +184,10 @@ test('create a queue', async (t) => {
 });
 
 test('default options', (t) => {
-  const client = new Analytics('key');
+  const client = new Analytics('key', { dataPlaneUrl: 'https://dataplane.test' });
 
   t.is(client.writeKey, 'key');
-  t.is(client.host, 'https://hosted.rudderlabs.com');
+  t.is(client.host, 'https://dataplane.test');
   t.is(client.flushAt, 20);
   t.is(client.flushInterval, 10000);
 });
@@ -166,6 +197,15 @@ test('remove trailing slashes from `host`', (t) => {
 
   t.is(client.host, 'https://google.com');
 });
+
+for (const option of ['dataPlaneUrl', 'host']) {
+  test(`send to the batch endpoint with whitespace around ${option}`, async (t) => {
+    const client = await createClient({ [option]: `  http://localhost:${port}/ \n` });
+    client.track({ userId: 'url-test', event: 'padded-url' });
+    await t.notThrowsAsync(client.flush());
+    t.is(client.host, `http://localhost:${port}`);
+  });
+}
 
 test('overwrite defaults with options', (t) => {
   const client = new Analytics('key', {

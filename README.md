@@ -47,7 +47,7 @@ To create a global RudderStack client object and use it for the subsequent event
 import Analytics from '@rudderstack/rudder-sdk-node';
 
 const client = new Analytics(WRITE_KEY, {
-  dataPlaneUrl: DATA_PLANE_URL, // default: https://hosted.rudderlabs.com
+  dataPlaneUrl: DATA_PLANE_URL,
 });
 ```
 
@@ -74,7 +74,7 @@ client.track(event);
 const Analytics = require('@rudderstack/rudder-sdk-node');
 
 const client = new Analytics(WRITE_KEY, {
-  dataPlaneUrl: DATA_PLANE_URL, // default: https://hosted.rudderlabs.com
+  dataPlaneUrl: DATA_PLANE_URL,
 });
 ```
 
@@ -88,6 +88,9 @@ v4.0.0 preserves the existing analytics API, wire payloads, and both `import Ana
 - **Native ESM artifact**: `dist/esm/` now ships genuine ESM (`export default Analytics`) instead of CommonJS (`module.exports`).
 - **Separate ESM and CommonJS classes**: `import` and `require()` now load different builds. If one process loads the SDK both ways, it gets two `Analytics` classes. Each client works independently, but `instanceof Analytics` fails across the two builds. Load the SDK through one module system in each process.
 - **Conditional `exports` map**: package imports are encapsulated to `@rudderstack/rudder-sdk-node` and `@rudderstack/rudder-sdk-node/package.json`. Undocumented deep imports into internal files are no longer supported.
+- **Required `dataPlaneUrl`**: removed the default `https://hosted.rudderlabs.com` fallback. `new Analytics(writeKey, { dataPlaneUrl })` now requires a non-empty `dataPlaneUrl` (or legacy `host` alias) and throws an `AssertionError` naming `dataPlaneUrl` when missing or blank. Because `constructorOptions` is now a union type enforcing `dataPlaneUrl` or `host`, TypeScript consumers that previously wrote `interface AppOptions extends constructorOptions` should use an intersection type instead (for example, `type AppOptions = constructorOptions & { appName: string }`).
+  - Supply a URL even when initializing with `enable: false`. To use the legacy `host` option, omit `dataPlaneUrl` or set it to `undefined` or `null`. An empty string fails validation even when `host` is set. A scheme alone (such as `https://`) also fails validation.
+  - In TypeScript, validate environment variables before passing them to the constructor. For example, `const url = process.env.DATA_PLANE_URL; if (!url) throw new Error('DATA_PLANE_URL is required');` narrows `url` to `string` for `new Analytics(writeKey, { dataPlaneUrl: url })`.
 - **Generated TypeScript declarations**: declarations are generated from strict TypeScript source instead of a handwritten `index.d.ts`. `FlushCallback` types `data` as `BatchPayload | Uint8Array`, and Axios options use strict `axios` / `axios-retry` types.
 - **`flush()` return type**: `flush()` now resolves to `FlushData | undefined` instead of `void`. The runtime behavior is unchanged, but typed callers that declare `Promise<void>` no longer compile. For example, `(): Promise<void> => client.flush()` fails. Use `async (): Promise<void> => { await client.flush(); }` or widen the declared type.
 
@@ -108,11 +111,11 @@ Deno can resend timed-out requests, and queue recovery and shutdown have known l
 
 ## SDK Initialization Options
 
-Below parameters are optional and can be passed during SDK initialization.
+`dataPlaneUrl` is required during SDK initialization. All other parameters are optional.
 
-| Name                   | Type     | Default value                   | Description                                                                                       |
-| :--------------------- | :------- | :------------------------------ | :------------------------------------------------------------------------------------------------ |
-| `dataPlaneUrl`         | String   | `https://hosted.rudderlabs.com` | The data plane URL.                                                                               |
+| Name                   | Type     | Default value | Description                                                                                       |
+| :--------------------- | :------- | :------------ | :------------------------------------------------------------------------------------------------ |
+| `dataPlaneUrl`         | String   | *Required*    | Required data plane URL (no default host). Throws `AssertionError` when missing or blank.         |
 | `path`                 | String   | `/v1/batch`                     | Path to batch endpoint.                                                                           |
 | `flushAt`              | Number   | 20                              | The number of events to be flushed when reached this limit.                                       |
 | `flushInterval`        | Number   | 10000                           | The maximum timespan (in milliseconds) after which the events from the in-memory queue is flushed |
@@ -177,7 +180,7 @@ A sample SDK initialization is shown below:
 const client = new Analytics(
   "write_key",
   {
-    dataPlaneUrl: DATA_PLANE_URL // default: https://hosted.rudderlabs.com with default path set to /v1/batch
+    dataPlaneUrl: DATA_PLANE_URL, // required; default path is /v1/batch
     flushAt: <number> = 20,
     flushInterval: <ms> = 20000
     maxInternalQueueSize: <number> = 20000 // the max number of elements that the SDK can hold in memory,
