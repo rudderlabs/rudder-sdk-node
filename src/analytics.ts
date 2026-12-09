@@ -1803,10 +1803,10 @@ export class Analytics {
 
     const schedule = (decision: DeliveryDecision): number | undefined => {
       if (decision.classification !== 'retryable') return undefined;
+      const now = timing.now();
       const retryAt =
-        timing.now() +
-        computeRetryDelay(options.config, options.retryIndex, decision, timing.random());
-      if (decision.statusCode === 429) this.cooldowns.pause(options.scope, retryAt);
+        now + computeRetryDelay(options.config, options.retryIndex, decision, timing.random());
+      if (decision.statusCode === 429) this.cooldowns.pause(options.scope, retryAt, now);
       return retryAt;
     };
     const receive = (response?: AxiosResponse): void => {

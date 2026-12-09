@@ -577,6 +577,16 @@ test('a fresh batch waits out a cooldown, and wakes to recheck an extended coold
   t.true(hasNoRetryHeaders(plane.requests[0]));
 });
 
+test('a new 429 pause drops expired cooldowns of other scopes', (t) => {
+  const { CooldownRegistry } = internals();
+  const registry = new CooldownRegistry();
+  registry.pause('retired', 100, 0);
+  registry.pause('active', 500, 0);
+  registry.pause('current', 900, 200);
+  t.deepEqual([...registry.until.keys()].sort(), ['active', 'current']);
+  t.is(registry.remaining('active', 200), 300);
+});
+
 test('concurrent clients keep their own deadlines and retry state, and share only the 429 pause', async (t) => {
   const writeKey = nextWriteKey();
   const plane = await dataPlane(t, (req, res) => {
