@@ -169,20 +169,13 @@ export type FlushCallback = (error?: AnalyticsError, data?: FlushData) => void;
 
 export type ErrorHandler = (error: AnalyticsError) => unknown;
 
-/**
- * Represents the constructor options object.
- * Example usage:
- * constructorOptions { flushAt: 20, flushInterval: 20000, enable: true, maxQueueSize: 20000, logLevel: "info" }
- */
-export interface constructorOptions {
+interface ConstructorOptionsBase {
   flushAt?: number;
   flushInterval?: number;
   enable?: boolean;
   maxQueueSize?: number;
   maxInternalQueueSize?: number;
   logLevel?: LogLevel;
-  dataPlaneUrl?: string;
-  host?: string;
   path?: string;
   timeout?: number | string | false;
   axiosConfig?: AxiosRequestConfig;
@@ -202,6 +195,22 @@ export interface constructorOptions {
    */
   beforeEnqueueOnError?: BeforeEnqueueOnError;
 }
+
+/**
+ * Represents the constructor options object.
+ * Requires `dataPlaneUrl` (or the legacy `host` alias).
+ * Example usage:
+ * `{ dataPlaneUrl: "https://your-dataplane-url.example", flushAt: 20, flushInterval: 20000 }`
+ */
+export type constructorOptions =
+  | (ConstructorOptionsBase & {
+      dataPlaneUrl: string;
+      host?: string;
+    })
+  | (ConstructorOptionsBase & {
+      dataPlaneUrl?: string;
+      host: string;
+    });
 
 export interface PersistenceQueueRedisOptions {
   port?: number;
