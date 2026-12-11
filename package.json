@@ -41,7 +41,7 @@
     "prepare": "husky",
     "pre-commit": "npm run test && npx lint-staged",
     "commit-msg": "commitlint --edit",
-    "commit": "git-cz",
+    "commit": "patch-package --error-on-fail && git-cz",
     "package": "npm run build:cjs && npm run build:esm && npm run copy:assets && npm run check:package",
     "check:package": "node scripts/check-package.js",
     "clean": "rm -rf dist && git clean -xdf node_modules",
@@ -101,6 +101,7 @@
     "lint-staged": "17.6.0",
     "np": "12.1.1",
     "nyc": "18.0.0",
+    "patch-package": "8.0.1",
     "pify": "6.1.0",
     "prettier": "3.9.9",
     "sinon": "22.1.0",
@@ -114,6 +115,9 @@
     "lodash": "4.18.1",
     "@vercel/nft": "1.11.12",
     "rimraf": "6.1.4",
+    "commitizen": {
+      "glob": "14.0.6"
+    },
     "dpdm": {
       "glob": "^14.0.6"
     },
