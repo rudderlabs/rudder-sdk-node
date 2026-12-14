@@ -22,7 +22,7 @@ const wireClient = (t, options = {}, retry = false) => {
     gzip: false,
     flushInterval: 60000,
     retryCount: retry ? 1 : 0,
-    axiosRetryConfig: { retryDelay: () => 0 },
+    retryConfig: { baseDelay: 10, jitterRatio: 0 },
     axiosConfig: {
       adapter: async (config) => {
         requests.push({ method: config.method, url: config.url, body: config.data });

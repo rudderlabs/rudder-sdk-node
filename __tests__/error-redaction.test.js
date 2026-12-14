@@ -41,88 +41,73 @@ function safeDump(t, value) {
   }
 }
 
-test('redaction omits shared agents from terminal errors and retry snapshots', async (t) => {
-  let releaseHeld;
-  let heldReceived;
-  const heldReady = new Promise((resolve) => {
-    heldReceived = resolve;
-  });
+const fastRetries = { baseDelay: 10, jitterRatio: 0 };
+
+test('delivery errors omit credentials and shared agents after retries are exhausted', async (t) => {
   const url = await receiver(t, (req, res) => {
     req.resume();
-    if (req.url === '/hold') {
-      releaseHeld = () => res.end();
-      heldReceived();
-      return;
-    }
     res.writeHead(503).end('unavailable');
   });
   const agent = new http.Agent({ keepAlive: true });
   t.teardown(() => agent.destroy());
-  const held = axios.get(`${url}/hold`, { httpAgent: agent, auth: { username: writeKey } });
-  await heldReady;
-  const dumps = [];
+  const errors = [];
   const analytics = client(t, url, {
     axiosConfig: { httpAgent: agent },
-    retryCount: 1,
+    retryConfig: { ...fastRetries, maxRetries: 1 },
     errorHandler: (error) => {
-      dumps.push(error);
-    },
-    axiosRetryConfig: {
-      retryDelay: (count, error) => {
-        dumps.push(error);
-        return 0;
-      },
-      onRetry: (count, error, config) => {
-        dumps.push(error, config);
-      },
-      onMaxRetryTimesExceeded: (error) => dumps.push(error),
-      validateResponse: (response) => {
-        dumps.push(response);
-        return false;
-      },
+      errors.push(error);
     },
   });
-  try {
-    analytics.track({ event: 'agent redaction', userId: 'user' });
-    await analytics.flush();
-    t.is(dumps.length, 7);
-    for (const value of dumps) safeDump(t, value);
-    t.is(analytics.axiosInstance.defaults.httpAgent, agent);
-  } finally {
-    releaseHeld();
-    await held;
-  }
+  const callbackErrors = [];
+  analytics.track({ event: 'agent redaction', userId: 'user' }, (error) =>
+    callbackErrors.push(error),
+  );
+  const flushError = await new Promise((resolve) => {
+    analytics.flush(resolve);
+  });
+  t.is(errors.length, 1);
+  t.is(callbackErrors[0], errors[0]);
+  t.is(flushError, errors[0]);
+  t.is(errors[0].name, 'DeliveryError');
+  t.is(errors[0].outcome, 'retry-exhausted');
+  t.is(errors[0].statusCode, 503);
+  t.is(errors[0].reason, 'unavailable');
+  t.is(errors[0].attempts, 2);
+  safeDump(t, errors[0]);
+  t.is(analytics.axiosInstance.defaults.httpAgent, agent);
 });
 
-for (const mutation of ['gzip payload', 'retry state']) {
-  test(`retry hook mutations cannot change the ${mutation}`, async (t) => {
-    const bodies = [];
-    const url = await receiver(t, (req, res) => {
-      t.is(req.headers.authorization, `Basic ${token}`);
-      const chunks = [];
-      req.on('data', (chunk) => chunks.push(chunk));
-      req.on('end', () => {
-        bodies.push(Buffer.concat(chunks));
-        res.writeHead(bodies.length < 3 ? 503 : 200).end();
-      });
+test('transport errors keep their code and omit credentials', async (t) => {
+  const analytics = client(t, 'http://127.0.0.1:1');
+  const errors = [];
+  analytics.track({ event: 'refused', userId: 'user' }, (error) => errors.push(error));
+  await analytics.flush();
+  await new Promise((resolve) => setImmediate(resolve));
+  t.is(errors[0].code, 'ECONNREFUSED');
+  t.is(errors[0].failureReason, 'client-network');
+  t.true(errors[0].cause.isAxiosError);
+  t.is(errors[0].cause.config.auth, undefined);
+  safeDump(t, errors[0]);
+});
+
+test('retries send the unchanged gzip payload', async (t) => {
+  const bodies = [];
+  const url = await receiver(t, (req, res) => {
+    t.is(req.headers.authorization, `Basic ${token}`);
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      bodies.push(Buffer.concat(chunks));
+      res.writeHead(bodies.length < 3 ? 503 : 200).end();
     });
-    const analytics = client(t, url, {
-      retryCount: 2,
-      axiosRetryConfig: {
-        retryDelay: () => 0,
-        onRetry: (count, error, config) => {
-          if (mutation === 'gzip payload') config.data.fill(0);
-          else config['axios-retry'].retries = 0;
-        },
-      },
-    });
-    analytics.track({ event: 'unchanged payload', userId: 'user' });
-    await analytics.flush();
-    t.is(bodies.length, 3, 'both configured retries must still run');
-    for (const body of bodies) t.deepEqual(body, bodies[0]);
-    t.is(JSON.parse(gunzipSync(bodies[0])).batch[0].event, 'unchanged payload');
   });
-}
+  const analytics = client(t, url, { retryConfig: { ...fastRetries, maxRetries: 2 } });
+  analytics.track({ event: 'unchanged payload', userId: 'user' });
+  await analytics.flush();
+  t.is(bodies.length, 3, 'both configured retries must run');
+  for (const body of bodies) t.deepEqual(body, bodies[0]);
+  t.is(JSON.parse(gunzipSync(bodies[0])).batch[0].event, 'unchanged payload');
+});
 
 test('persistent processor redacts terminal errors before both callback boundaries', async (t) => {
   const url = await receiver(t, (req, res) => {
@@ -154,160 +139,49 @@ test('persistent processor redacts terminal errors before both callback boundari
   });
   t.is(errors.length, 2);
   t.is(errors[0], errors[1]);
-  t.is(errors[0].response.status, 400);
+  t.is(errors[0].statusCode, 400);
+  t.is(errors[0].failureReason, 'bad-request');
   safeDump(t, errors[0]);
 });
 
-test('retry hooks keep axiosRetryConfig as their this receiver', async (t) => {
-  const receivers = {};
-  const url = await receiver(t, (req, res) => {
-    req.resume();
-    res.writeHead(503).end();
-  });
-  const retryConfig = {
-    retries: 1,
-    validateResponse() {
-      receivers.validateResponse = this;
-      return false;
-    },
-    retryDelay() {
-      receivers.retryDelay = this;
-      return 0;
-    },
-    onRetry() {
-      receivers.onRetry = this;
-    },
-    onMaxRetryTimesExceeded() {
-      receivers.onMaxRetryTimesExceeded = this;
-    },
-  };
-  const analytics = client(t, url, {
-    retryCount: 1,
-    axiosRetryConfig: retryConfig,
-    errorHandler: () => {},
-  });
-  analytics.track({ event: 'retry receiver check', userId: 'user' });
-  await analytics.flush();
-  t.is(receivers.validateResponse, retryConfig);
-  t.is(receivers.retryDelay, retryConfig);
-  t.is(receivers.onRetry, retryConfig);
-  t.is(receivers.onMaxRetryTimesExceeded, retryConfig);
-});
-
-test('retry and error snapshots preserve AxiosHeaders methods without exposing credentials or mutating retries', async (t) => {
-  let requests = 0;
-  const observed = [];
-  const url = await receiver(t, (req, res) => {
-    requests += 1;
-    t.is(req.headers.authorization, `Basic ${token}`);
-    t.true(req.headers['user-agent'].startsWith('analytics-node/'));
-    req.resume();
-    if (requests === 1) {
-      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '0' }).end('{}');
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
-  });
-
-  const analytics = client(t, url, {
-    gzip: false,
-    retryCount: 1,
-    axiosRetryConfig: {
-      retryDelay: () => 0,
-      onRetry: (count, error, config) => {
-        observed.push({
-          count,
-          isErrorHeadersInstance: error.config.headers instanceof axios.AxiosHeaders,
-          isConfigHeadersInstance: config.headers instanceof axios.AxiosHeaders,
-          isResponseHeadersInstance: error.response.headers instanceof axios.AxiosHeaders,
-          errorContentType: error.config.headers.get('Content-Type'),
-          errorContentTypeLower: error.config.headers.get('content-type'),
-          configUserAgent: config.headers.get('User-Agent'),
-          responseRetryAfter: error.response.headers.get('retry-after'),
-          errorAuth: error.config.headers.get('Authorization'),
-          configAuth: config.headers.get('authorization'),
-        });
-        safeDump(t, error);
-        safeDump(t, config);
-        // Mutating snapshot headers via AxiosHeaders methods must not affect the retry request.
-        error.config.headers.set('Authorization', 'Bearer tampered');
-        config.headers.delete('user-agent');
-      },
-    },
-  });
-
-  analytics.track({ event: 'axios headers methods', userId: 'user-1' });
-  await analytics.flush();
-
-  t.is(requests, 2, 'configured retry must complete after onRetry reads headers via .get()');
-  t.is(observed.length, 1);
-  t.deepEqual(observed[0], {
-    count: 1,
-    isErrorHeadersInstance: true,
-    isConfigHeadersInstance: true,
-    isResponseHeadersInstance: true,
-    errorContentType: 'application/json',
-    errorContentTypeLower: 'application/json',
-    configUserAgent: observed[0].configUserAgent,
-    responseRetryAfter: '0',
-    errorAuth: undefined,
-    configAuth: undefined,
-  });
-  t.true(observed[0].configUserAgent.startsWith('analytics-node/'));
-});
-
-test('retry snapshots keep headers from an ESM axios client passed to the CommonJS SDK', async (t) => {
+test('a caller Axios client with its own axios-retry does not retry behind the SDK', async (t) => {
   const { default: esmAxios } = await import('axios');
+  const { default: axiosRetry } = await import('axios-retry');
   t.not(esmAxios.AxiosHeaders, axios.AxiosHeaders, 'test needs separate AxiosHeaders classes');
 
-  let requests = 0;
-  const observed = [];
+  const requests = [];
   const url = await receiver(t, (req, res) => {
-    requests += 1;
+    requests.push({ at: Date.now(), headers: req.headers });
     t.is(req.headers.authorization, `Basic ${token}`);
     req.resume();
-    if (requests === 1) {
-      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '0' }).end('{}');
+    if (requests.length === 1) {
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' }).end('{}');
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
   });
 
+  // An ESM client with its own retry interceptor, passed to the CommonJS SDK
+  const callerClient = esmAxios.create();
+  axiosRetry(callerClient, { retries: 3, retryDelay: () => 0, retryCondition: () => true });
   const analytics = client(t, url, {
     gzip: false,
-    retryCount: 1,
-    axiosInstance: esmAxios.create(),
-    axiosRetryConfig: {
-      retryDelay: () => 0,
-      onRetry: (count, error, config) => {
-        observed.push({
-          count,
-          responseRetryAfter: error.response?.headers['retry-after'],
-          responseRetryAfterGet: error.response?.headers.get('retry-after'),
-          isResponseHeadersEsmInstance: error.response?.headers instanceof esmAxios.AxiosHeaders,
-          isConfigHeadersEsmInstance: config.headers instanceof esmAxios.AxiosHeaders,
-          configContentType: config.headers.get('content-type'),
-          configAuth: config.headers.get('authorization'),
-        });
-        safeDump(t, error);
-        safeDump(t, config);
-      },
-    },
+    retryConfig: { ...fastRetries, maxRetries: 1 },
+    axiosInstance: callerClient,
   });
 
-  analytics.track({ event: 'esm axios headers', userId: 'user-1' });
+  const callbackErrors = [];
+  analytics.track({ event: 'esm axios headers', userId: 'user-1' }, (error) =>
+    callbackErrors.push(error),
+  );
   await analytics.flush();
+  await new Promise((resolve) => setImmediate(resolve));
 
-  t.is(requests, 2, 'retry must complete after onRetry reads response headers');
-  t.deepEqual(observed, [
-    {
-      count: 1,
-      responseRetryAfter: '0',
-      responseRetryAfterGet: '0',
-      isResponseHeadersEsmInstance: true,
-      isConfigHeadersEsmInstance: true,
-      configContentType: 'application/json',
-      configAuth: undefined,
-    },
-  ]);
+  t.is(requests.length, 2);
+  t.deepEqual(callbackErrors, [undefined]);
+  // Retry-After from the ESM client's AxiosHeaders sets the delay floor
+  t.true(requests[1].at - requests[0].at >= 1000);
+  t.is(requests[0].headers['rsa-retry-attempt'], undefined);
+  t.is(requests[1].headers['rsa-retry-attempt'], '1');
+  t.is(requests[1].headers['rsa-retry-reason'], 'server-503');
 });

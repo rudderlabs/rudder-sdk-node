@@ -342,7 +342,7 @@ test('hook runs once across HTTP retries', async (t) => {
   const { client, post } = createClient(t, {
     beforeEnqueue: hook,
     retryCount: 1,
-    axiosRetryConfig: { retryDelay: () => 0 },
+    retryConfig: { baseDelay: 10, jitterRatio: 0 },
   });
   post.restore();
   const requests = [];
