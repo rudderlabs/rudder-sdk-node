@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file. See [Conventional Commits](https://www.conventionalcommits.org) for commit guidelines.
 
+## [3.1.3](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.2...v3.1.3) (2026-12-19)
+
+
+### Miscellaneous
+
+* **deps:** bump minimatch from 11.0.9 to 11.0.10 ([#543](https://github.com/rudderlabs/rudder-sdk-node/issues/543)) ([d6d8d67](https://github.com/rudderlabs/rudder-sdk-node/commit/d6d8d6737cf1b4a91df770e21e023e67a1a10964))
+* **deps:** bump semver 6.x to 6.3.2 in lockfile ([#546](https://github.com/rudderlabs/rudder-sdk-node/issues/546)) ([a4bd8db](https://github.com/rudderlabs/rudder-sdk-node/commit/a4bd8db63443c00cad8532d491d31e6e95f0a46a))
+* **deps:** update glob for commitizen ([#545](https://github.com/rudderlabs/rudder-sdk-node/issues/545)) ([d4f7962](https://github.com/rudderlabs/rudder-sdk-node/commit/d4f796260848c635b9856bdd86ebc71e39b35f57))
+* stop installing husky hooks on install ([#548](https://github.com/rudderlabs/rudder-sdk-node/issues/548)) ([6d15ea4](https://github.com/rudderlabs/rudder-sdk-node/commit/6d15ea439744db34dbde669c4feefddc338d7280))
+
 ## [3.1.2](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.1...v3.1.2) (2026-12-03)
 
 
