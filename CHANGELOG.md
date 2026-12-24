@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file. See [Conventional Commits](https://www.conventionalcommits.org) for commit guidelines.
 
+## [3.1.3](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.2...v3.1.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** raise minimum axios version to 1.22.0 [SDK-7863] ([#557](https://github.com/rudderlabs/rudder-sdk-node/issues/557)) ([36f1837](https://github.com/rudderlabs/rudder-sdk-node/commit/36f18379c3e67f969b77319897db65480d486c91))
+
+
+### Miscellaneous
+
+* **deps-dev:** bump es-toolkit from 1.52.0 to 1.54.0 ([#551](https://github.com/rudderlabs/rudder-sdk-node/issues/551)) ([f656bea](https://github.com/rudderlabs/rudder-sdk-node/commit/f656bea120509e70bb5860aa07fa1220403f05f3))
+* **deps-dev:** bump semver from 7.8.5 to 7.8.6 ([#547](https://github.com/rudderlabs/rudder-sdk-node/issues/547)) ([22bc9f1](https://github.com/rudderlabs/rudder-sdk-node/commit/22bc9f12676bdc5e74a123a78073afbfa042e4b2))
+* **deps:** bump minimatch from 11.0.9 to 11.0.10 ([#543](https://github.com/rudderlabs/rudder-sdk-node/issues/543)) ([d6d8d67](https://github.com/rudderlabs/rudder-sdk-node/commit/d6d8d6737cf1b4a91df770e21e023e67a1a10964))
+* **deps:** bump semver 6.x to 6.3.2 in lockfile ([#546](https://github.com/rudderlabs/rudder-sdk-node/issues/546)) ([a4bd8db](https://github.com/rudderlabs/rudder-sdk-node/commit/a4bd8db63443c00cad8532d491d31e6e95f0a46a))
+* **deps:** bump semver from 7.8.5 to 7.8.6 in /examples/custom-axios ([#549](https://github.com/rudderlabs/rudder-sdk-node/issues/549)) ([539c970](https://github.com/rudderlabs/rudder-sdk-node/commit/539c9704e544c2e454cc17573e9d8c025d10498b))
+* **deps:** bump semver from 7.8.5 to 7.8.6 in /examples/sample-app ([#550](https://github.com/rudderlabs/rudder-sdk-node/issues/550)) ([24df768](https://github.com/rudderlabs/rudder-sdk-node/commit/24df7685a2a10f48c32f1ebeeb571cd6fe70ad6a))
+* **deps:** update glob for commitizen ([#545](https://github.com/rudderlabs/rudder-sdk-node/issues/545)) ([d4f7962](https://github.com/rudderlabs/rudder-sdk-node/commit/d4f796260848c635b9856bdd86ebc71e39b35f57))
+* stop installing husky hooks on install ([#548](https://github.com/rudderlabs/rudder-sdk-node/issues/548)) ([6d15ea4](https://github.com/rudderlabs/rudder-sdk-node/commit/6d15ea439744db34dbde669c4feefddc338d7280))
+
 ## [3.1.2](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.1...v3.1.2) (2026-12-03)
 
 
