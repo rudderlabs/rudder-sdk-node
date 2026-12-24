@@ -106,8 +106,10 @@ If the hook throws, returns anything other than an event or `null`, or returns a
 
 The hook may change `messageId`; the changed value is kept. If it is missing or empty, the original is restored without a warning. Changes to `channel` and `context.library` are reverted with one warning. A non-function `beforeEnqueue` or a `beforeEnqueueOnError` other than `'send'` or `'drop'` throws when the client is created.
 
-Retry hooks in `axiosRetryConfig` receive credential-redacted error and request snapshots.
-The snapshots omit authentication, raw requests, agents, functions, and other live transport objects.
+Retry hooks in `axiosRetryConfig` receive error and request snapshots without the write key.
+The snapshots omit the `auth` option, the `Authorization` request header, raw requests, agents, functions, and other live transport objects.
+Other headers are kept, including custom ones such as `X-Api-Key`, so remove your own secrets before you log a snapshot.
+If your `axiosInstance` comes from a different copy of axios than the SDK's, the snapshots also omit the `Authorization`, `Proxy-Authorization`, `Cookie`, and `Set-Cookie` request and response headers. For example, `validateResponse` can't read `set-cookie`.
 Payload buffers and nested diagnostic data are independent copies. Changes to snapshot fields do not
 change the live retry request. Retry decisions, delays, and asynchronous hook results still apply.
 

@@ -32,6 +32,28 @@ const BATCH_ENVELOPE_BYTES = Buffer.byteLength(
 // Returned by _flushBatch() when the persistent queue rejected the batch, so flush()
 // stops instead of retrying the re-queued events straight away.
 const BATCH_NOT_SENT = Symbol('batch not sent');
+const CREDENTIAL_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+]);
+
+// Entries that are safe to copy, or undefined for live objects.
+function snapshotEntries(value) {
+  if (
+    Array.isArray(value) ||
+    [Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+    value instanceof axios.AxiosHeaders
+  ) {
+    return Object.entries(value);
+  }
+  // Headers from another axios copy, for example the app's own axiosInstance.
+  if (Object.prototype.toString.call(value) === '[object AxiosHeaders]') {
+    return Object.entries(value).filter(([key]) => !CREDENTIAL_HEADERS.has(key.toLowerCase()));
+  }
+  return undefined;
+}
 
 // Copy diagnostic data only. Live transports, streams and functions are not snapshots.
 function diagnosticSnapshot(value, seen = new WeakMap()) {
@@ -41,17 +63,11 @@ function diagnosticSnapshot(value, seen = new WeakMap()) {
   if (Buffer.isBuffer(value)) return Buffer.from(value);
   if (value instanceof Date) return new Date(value.getTime());
   if (seen.has(value)) return seen.get(value);
-  const isArray = Array.isArray(value);
-  if (
-    !isArray &&
-    !(value instanceof axios.AxiosHeaders) &&
-    ![Object.prototype, null].includes(Object.getPrototypeOf(value))
-  ) {
-    return undefined;
-  }
-  const snapshot = isArray ? [] : {};
+  const entries = snapshotEntries(value);
+  if (!entries) return undefined;
+  const snapshot = Array.isArray(value) ? [] : {};
   seen.set(value, snapshot);
-  for (const [key, entry] of Object.entries(value)) {
+  for (const [key, entry] of entries) {
     const copy = diagnosticSnapshot(entry, seen);
     if (copy !== undefined) {
       Object.defineProperty(snapshot, key, {
