@@ -39,6 +39,22 @@ const CREDENTIAL_HEADERS = new Set([
   'set-cookie',
 ]);
 
+// Entries that are safe to copy, or undefined for live objects.
+function snapshotEntries(value) {
+  if (
+    Array.isArray(value) ||
+    [Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+    value instanceof axios.AxiosHeaders
+  ) {
+    return Object.entries(value);
+  }
+  // Headers from another axios copy, for example the app's own axiosInstance.
+  if (Object.prototype.toString.call(value) === '[object AxiosHeaders]') {
+    return Object.entries(value).filter(([key]) => !CREDENTIAL_HEADERS.has(key.toLowerCase()));
+  }
+  return undefined;
+}
+
 // Copy diagnostic data only. Live transports, streams and functions are not snapshots.
 function diagnosticSnapshot(value, seen = new WeakMap()) {
   if (!value || typeof value !== 'object') {
@@ -47,20 +63,11 @@ function diagnosticSnapshot(value, seen = new WeakMap()) {
   if (Buffer.isBuffer(value)) return Buffer.from(value);
   if (value instanceof Date) return new Date(value.getTime());
   if (seen.has(value)) return seen.get(value);
-  const isArray = Array.isArray(value);
-  let isForeignAxiosHeaders = false;
-  if (
-    !isArray &&
-    ![Object.prototype, null].includes(Object.getPrototypeOf(value)) &&
-    !(value instanceof axios.AxiosHeaders)
-  ) {
-    if (Object.prototype.toString.call(value) !== '[object AxiosHeaders]') return undefined;
-    isForeignAxiosHeaders = true;
-  }
-  const snapshot = isArray ? [] : {};
+  const entries = snapshotEntries(value);
+  if (!entries) return undefined;
+  const snapshot = Array.isArray(value) ? [] : {};
   seen.set(value, snapshot);
-  for (const [key, entry] of Object.entries(value)) {
-    if (isForeignAxiosHeaders && CREDENTIAL_HEADERS.has(key.toLowerCase())) continue;
+  for (const [key, entry] of entries) {
     const copy = diagnosticSnapshot(entry, seen);
     if (copy !== undefined) {
       Object.defineProperty(snapshot, key, {
