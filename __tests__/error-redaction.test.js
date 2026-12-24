@@ -41,6 +41,13 @@ function safeDump(t, value) {
   }
 }
 
+function assertHeadersOmitted(t, headers, credentials) {
+  const names = Object.keys(headers).map((key) => key.toLowerCase());
+  for (const name of Object.keys(credentials)) {
+    t.false(names.includes(name.toLowerCase()), `${name} must be omitted`);
+  }
+}
+
 test('redaction omits shared agents from terminal errors and retry snapshots', async (t) => {
   let releaseHeld;
   let heldReceived;
@@ -93,6 +100,109 @@ test('redaction omits shared agents from terminal errors and retry snapshots', a
     await held;
   }
 });
+
+for (const accepted of [true, false]) {
+  test(`custom Axios preserves redacted headers when a retry is ${accepted ? 'accepted' : 'exhausted'}`, async (t) => {
+    const { default: customAxios } = await import('axios');
+    t.not(customAxios.AxiosHeaders, axios.AxiosHeaders);
+
+    const requestCredentials = {
+      aUtHoRiZaTiOn: `Basic ${token}`,
+      Cookie: 'session=test-cookie',
+      'Proxy-Authorization': 'Basic test-proxy',
+    };
+    const responseCredentials = {
+      Authorization: 'Bearer test-echo',
+      'Set-Cookie': ['session=test-response-cookie'],
+    };
+    const received = [];
+    const url = await receiver(t, (req, res) => {
+      req.resume();
+      received.push(req.headers);
+      const isAccepted = accepted && received.length === 2;
+      res
+        .writeHead(isAccepted ? 202 : 503, {
+          ...responseCredentials,
+          'x-delivery': isAccepted ? 'accepted' : 'unavailable',
+        })
+        .end();
+    });
+    const validations = [];
+    const retries = [];
+    const retryConfigs = [];
+    const exhausted = [];
+    const errors = [];
+    const analytics = client(t, url, {
+      axiosInstance: customAxios.create({
+        proxy: false,
+        headers: { ...requestCredentials, 'x-client': 'custom' },
+      }),
+      retryCount: 1,
+      errorHandler: (error) => errors.push(error),
+      axiosRetryConfig: {
+        retryDelay: (count, error) => {
+          retries.push(error);
+          return 0;
+        },
+        onRetry: (count, error, config) => {
+          retries.push(error);
+          retryConfigs.push(config);
+        },
+        onMaxRetryTimesExceeded: (error) => exhausted.push(error),
+        validateResponse: (response) => {
+          validations.push(response);
+          return response.headers?.['x-delivery'] === 'accepted';
+        },
+      },
+    });
+    const callback = new Promise((resolve) => {
+      analytics.track({ event: 'custom Axios', userId: 'user' }, (error) => resolve(error));
+    });
+    await analytics.flush();
+    const callbackError = await callback;
+
+    t.is(received.length, 2);
+    for (const headers of received) {
+      for (const [name, value] of Object.entries(requestCredentials)) {
+        t.is(headers[name.toLowerCase()], value);
+      }
+    }
+    t.deepEqual(
+      validations.map((response) => response.status),
+      [503, accepted ? 202 : 503],
+    );
+    t.is(retries.length, 2);
+    t.deepEqual(retryConfigs, [retries[1].config]);
+    t.is(exhausted.length, accepted ? 0 : 1);
+    t.is(errors.length, accepted ? 0 : 1);
+    t.is(callbackError, errors[0]);
+    t.is(callbackError?.response.status, accepted ? undefined : 503);
+    const retryErrors = [...retries, ...exhausted];
+    const retryResponses = [...validations, ...retryErrors.map((error) => error.response)];
+    for (const response of retryResponses) {
+      assertHeadersOmitted(t, response.headers, responseCredentials);
+    }
+    if (callbackError) {
+      for (const [name, value] of Object.entries(responseCredentials)) {
+        t.deepEqual(callbackError.response.headers.get(name), value);
+      }
+    }
+    const errorSnapshots = [...retryErrors, ...errors];
+    const requestConfigs = [...retryConfigs, ...errorSnapshots.map((error) => error.config)];
+    for (const response of [...validations, ...errorSnapshots.map((error) => error.response)]) {
+      t.is(response.headers?.['x-delivery'], response.status === 202 ? 'accepted' : 'unavailable');
+      requestConfigs.push(response.config);
+      safeDump(t, response);
+    }
+    for (const config of requestConfigs) {
+      t.is(config.headers?.['x-client'], 'custom');
+      assertHeadersOmitted(t, config.headers, requestCredentials);
+    }
+    for (const error of errorSnapshots) {
+      safeDump(t, error);
+    }
+  });
+}
 
 for (const mutation of ['gzip payload', 'retry state']) {
   test(`retry hook mutations cannot change the ${mutation}`, async (t) => {
