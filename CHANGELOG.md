@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file. See [Conventional Commits](https://www.conventionalcommits.org) for commit guidelines.
 
+## [3.1.4](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.3...v3.1.4) (2026-12-28)
+
+
+### Miscellaneous
+
+* **deps:** override bull cron-parser in async-flush example ([#558](https://github.com/rudderlabs/rudder-sdk-node/issues/558)) ([cb175d5](https://github.com/rudderlabs/rudder-sdk-node/commit/cb175d53c6356082e3059fcc011ab2dbd52a76d0))
+* **deps:** override bull cron-parser in custom-axios example ([#559](https://github.com/rudderlabs/rudder-sdk-node/issues/559)) ([ae1e852](https://github.com/rudderlabs/rudder-sdk-node/commit/ae1e8526f8cd416240dc38e6ccaa7c77f674205b))
+* **deps:** override bull cron-parser in sample-app example ([#561](https://github.com/rudderlabs/rudder-sdk-node/issues/561)) ([bf3cda1](https://github.com/rudderlabs/rudder-sdk-node/commit/bf3cda16e92713115b4d902a4a264568aeb1b6c6))
+
 ## [3.1.3](https://github.com/rudderlabs/rudder-sdk-node/compare/v3.1.2...v3.1.3) (2026-12-24)
 
 
